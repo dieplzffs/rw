@@ -1,0 +1,14 @@
+{
+  "name": "amber-hollow",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node preview.cjs",
+    "iphone": "node preview.cjs --lan",
+    "test": "node --test tests/sim.test.cjs",
+    "test:mobile": "node --test tests/mobile.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

@@ -1,0 +1,790 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const C = require('../Colony/Web/sim.js');
+const T = require('../Colony/Web/trail.js');
+
+function play(s, meta, observe = () => {}) {
+  s.pause = false;
+  for (let steps = 0; !s.result && steps < 1200; steps++) {
+    observe(s);
+    if (s.offers.length) {
+      assert.equal(new Set(s.offers[0].cards).size, 3);
+      assert.equal(new Set(s.offers[0].cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
+      C.pick(s, s.offers[0].cards[0]);
+    } else if (s.event) assert.ok(C.chooseEvent(s, 0) || C.chooseEvent(s, 1));
+    else assert.ok(C.advance(s, meta));
+  }
+  assert.ok(s.result, 'the run reaches an outcome');
+  return s;
+}
+
+test('seeded colony survives saving and restoring without diverging', () => {
+  const meta = C.emptyMeta(), original = C.create(711, meta);
+  original.pause = false;
+  for (let i = 0; i < 25 && !original.offers.length; i++) C.advance(original, meta);
+  const snapshot = JSON.parse(JSON.stringify(original));
+  assert.deepEqual(play(original, meta), play(snapshot, C.emptyMeta()));
+  assert.notDeepEqual(C.create(711).tiles, C.create(712).tiles);
+});
+
+test('construction reserves no prepaid resources and charges the builder perk once', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const hut = C.home - C.W;
+  assert.equal(C.setOrder(s, C.home, 'hut'), false);
+  assert.equal(C.setOrder(s, hut, 'hut'), true);
+  assert.equal(C.setOrder(s, hut, 'plot'), false);
+  assert.equal(s.stock.wood, 18);
+  const builder = s.colonists[2];
+  s.colonists[0].dead = s.colonists[1].dead = true;
+  builder.pos = C.home;
+  builder.perks.push('frugal');
+  s.focus = 'build';
+  s.pause = false;
+  for (let i = 0; i < 30 && s.tiles[hut].order; i++) C.advance(s, meta);
+  assert.equal(s.tiles[hut].type, 'hut');
+  assert.equal(C.shelters(s), 4);
+  assert.equal(s.stock.wood, 11);
+  const plot = C.home + C.W - 1;
+  assert.equal(C.setOrder(s, plot, 'plot'), true);
+  assert.equal(C.setOrder(s, plot, null), true);
+  assert.equal(s.tiles[plot].order, undefined);
+});
+
+test('a partially built blueprint keeps its materials and progress when the worker changes', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const pos = C.home - C.W;
+  const builder = state.colonists[2];
+  state.colonists[0].dead = state.colonists[1].dead = true;
+  builder.pos = C.home;
+  state.focus = 'build';
+  state.stock.wood = 10;
+  assert.ok(C.setOrder(state, pos, 'hut'));
+  state.pause = false;
+  until(state, meta, live => live.tiles[pos].buildWork > 0, 10);
+  assert.equal(state.tiles[pos].delivered, 10);
+  assert.equal(state.stock.wood, 0);
+
+  const restored = JSON.parse(JSON.stringify(state));
+  restored.colonists[2].task = null;
+  const progress = restored.tiles[pos].buildWork;
+  until(restored, meta, live => live.tiles[pos].buildWork > progress, 10);
+  assert.equal(restored.stock.wood, 0);
+  assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 1);
+  assert.equal(restored.stock.wood, 10);
+  assert.equal(restored.tiles[pos].buildWork, undefined);
+  assert.equal(restored.colonists[2].task, null);
+  assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 0);
+  assert.equal(restored.stock.wood, 10);
+});
+
+test('a wall blueprint can be replaced by a door before construction', () => {
+  const state = C.create(711);
+  const pos = C.home - C.W;
+  assert.equal(C.queuePlacement(state, [pos], 'wall'), 1);
+  assert.ok(C.setOrder(state, pos, 'door'));
+  assert.equal(C.blueprint(state.tiles[pos]), 'door');
+  assert.equal(state.stock.wood, 18);
+
+  const wooded = state.tiles.findIndex((tile, index) => tile.type === 'tree' && C.placementCells(state, [index], 'wall').length);
+  assert.ok(C.setOrder(state, wooded, 'wall'));
+  assert.ok(C.setOrder(state, wooded, 'door'));
+  assert.equal(state.tiles[wooded].order, 'wood');
+  assert.equal(state.tiles[wooded].afterCut, 'door');
+});
+
+test('all skill interruptions offer three distinct choices even with a saturated perk pool', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const known = C.perks.map(p => p.id);
+  for (const person of s.colonists) person.perks = [...known];
+  let offers = 0;
+  play(s, meta, state => {
+    if (!state.offers.length || state.offers[0].id === 3) return;
+    offers++;
+    const { id, cards } = state.offers[0];
+    const person = state.colonists.find(c => c.id === id);
+    assert.equal(C.advance(s, meta), false);
+    assert.equal(C.pick(s, 'unknown'), false);
+    assert.equal(new Set(cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
+    assert.ok(cards.every(id => person.perks.includes(id)));
+  });
+  assert.ok(offers > 0);
+});
+
+test('axe perks produce distinct work events and resolve their impact exactly once', () => {
+  const meta = C.emptyMeta();
+  for (const [perk, kind, expectedWork] of [
+    ['doubleStrike', 'doubleHit', 2.5], ['axeCrit', 'crit', 3.75], ['cleave', 'fell', null], ['timberCache', 'bonus', null]
+  ]) {
+    const state = C.create(711), woodcutter = state.colonists[0];
+    const pos = C.home - C.W;
+    state.tiles[pos].type = 'tree';
+    state.colonists[1].dead = state.colonists[2].dead = true;
+    woodcutter.pos = C.home;
+    woodcutter.perks.push(perk);
+    woodcutter.task = { job: 'wood', pos, path: [], work: perk === 'timberCache' ? 4 : 0 };
+    state.rng = 2000;
+    state.pause = false;
+    assert.ok(C.advance(state, meta));
+    assert.ok(C.takeEffects(state).some(event => event.pos === pos && event.kind === kind));
+    assert.deepEqual(C.takeEffects(state), []);
+    if (expectedWork === null) {
+      assert.equal(state.tiles[pos].type, 'stump');
+      assert.equal(state.stock.wood, perk === 'timberCache' ? 26 : 23);
+    } else {
+      assert.equal(woodcutter.task.work, expectedWork);
+      assert.equal(state.tiles[pos].type, 'tree');
+      assert.equal(state.stock.wood, 18);
+    }
+  }
+});
+
+test('a trained cook gets two meals from one ingredient and the prepared food survives a reload', () => {
+  const state = C.create(711), cook = state.colonists[0];
+  const pos = C.home - C.W;
+  state.tiles[pos].type = 'kitchen';
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  cook.pos = C.home;
+  cook.perks.push('doubleDish');
+  cook.task = { job: 'cook', pos, path: [], work: 2 };
+  state.pause = false;
+  state.rng = 2000;
+  assert.ok(C.advance(state, C.emptyMeta()));
+  assert.equal(state.meals, 2);
+  assert.equal(state.stock.food, 15);
+  assert.equal(cook.skills.cook.xp, 2);
+  assert.ok(C.takeEffects(state).some(event => event.kind === 'twoBowls'));
+
+  const saved = JSON.parse(JSON.stringify(state));
+  C.expandSave(saved);
+  saved.tick = 15;
+  saved.colonists[0].hunger = 42;
+  assert.ok(C.advance(saved, C.emptyMeta()));
+  assert.equal(saved.meals, 1);
+  assert.equal(saved.stock.food, 15);
+  assert.equal(saved.colonists[0].hunger, 14);
+});
+
+test('traveler joins once, flood spends supplies and illness can be treated', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const seen = new Set();
+  play(s, meta, s => {
+    if (s.event) seen.add(s.event);
+    for (const event of s.log) if (event.text.includes('лекарство')) seen.add('treated');
+  });
+  assert.equal(s.colonists.filter(c => c.id === 3).length, 1);
+  assert.ok(['traveler', 'treated', 'flood'].every(event => seen.has(event)));
+  assert.ok(seen.has('cache') || seen.has('merchant'));
+});
+
+test('starvation causes a loss and legacy unlocks change later runs', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  s.pause = false;
+  s.stock.food = 0;
+  s.colonists.forEach(c => { c.hunger = 100; c.hp = 1; });
+  assert.equal(C.advance(s, meta), true);
+  assert.equal(s.result.won, false);
+  assert.equal(meta.embers, 1);
+  assert.equal(C.finish(s, meta), false);
+  assert.equal(C.unlock(meta, 'wagon'), false);
+  const abandoned = C.create(9, meta);
+  C.finish(abandoned, meta, false, true);
+  assert.equal(abandoned.result.embers, 0);
+  for (let i = 0; i < 26; i++) C.finish(C.create(i, meta), meta);
+  C.unlocks.forEach(u => assert.equal(C.unlock(meta, u.id), true));
+  const wagon = C.create(9, meta, { scenario: 'wagon', profession: 'medic' });
+  assert.deepEqual(wagon.stock, { wood: 28, food: 10, meds: 4, stone: 0, copperOre: 0, ironOre: 0, copper: 0, iron: 0 });
+  assert.ok(wagon.colonists.some(c => c.job === 'heal'));
+  assert.ok(wagon.unlocked.includes('stash'));
+  const orchard = C.create(9, meta, { scenario: 'orchard', profession: 'scout' });
+  assert.equal(orchard.tiles.filter(t => t.type === 'plot').length, 2);
+  assert.ok(orchard.colonists.some(c => c.job === 'forage'));
+  assert.ok(orchard.unlocked.includes('linings'));
+  assert.equal(C.unlock(meta, 'medic'), false);
+});
+
+test('preparing shelter and food works across varied terrain', () => {
+  for (const seed of [711, ...Array.from({ length: 24 }, (_, i) => i + 1)]) {
+    const meta = C.emptyMeta(), s = C.create(seed, meta);
+    assert.ok(C.setOrder(s, C.home - C.W, 'hut'));
+    assert.ok(C.setOrder(s, C.home + C.W - 1, 'plot'));
+    assert.ok(C.setOrder(s, C.home + C.W * 2, 'plot'));
+    play(s, meta, colony => {
+      assert.ok(Object.values(colony.stock).every(amount => amount >= 0));
+      assert.ok(C.living(colony).every(c => !['water', 'tree', 'rock'].includes(colony.tiles[c.pos].type)));
+    });
+    assert.equal(s.result.won, true, 'seed ' + seed);
+    assert.equal(C.living(s).length, 4);
+    assert.equal(s.result.survived, 14);
+    assert.equal(meta.runs, 1);
+  }
+});
+
+test('a live, unprepared expedition can lose to the final cold spell', () => {
+  const meta = C.emptyMeta(), s = C.create(11, meta);
+  play(s, meta, current => {
+    if (current.event && current.event !== 'traveler') C.chooseEvent(current, 1);
+  });
+  assert.equal(s.result.won, false);
+  assert.ok(s.result.survived >= 10 && s.result.survived < C.LAST_DAY);
+  assert.equal(C.living(s).length, 0);
+  assert.ok(meta.embers > 0);
+});
+
+test('a personal story survives reload and changes trust, mood and supplies once', () => {
+  const meta = C.emptyMeta(), old = C.create(711, meta);
+  old.tick = C.DAY * 4 - 1;
+  old.pause = false;
+  delete old.bonds;
+  assert.ok(C.advance(old, meta));
+  assert.equal(old.event, 'story');
+  assert.equal(old.story.kind, 'hearth');
+
+  const restored = JSON.parse(JSON.stringify(old));
+  const { first, second } = C.describeStory(restored);
+  const mood = first.mood;
+  restored.stock.wood = 3;
+  assert.equal(C.chooseEvent(restored, 0), false);
+  assert.equal(C.bond(restored, first, second), 0);
+  assert.equal(restored.event, 'story');
+  restored.stock.wood = 12;
+  assert.ok(C.chooseEvent(restored, 0));
+  assert.equal(restored.stock.wood, 8);
+  assert.equal(C.bond(restored, first, second), 3);
+  assert.equal(C.bond(restored, second, first), 3);
+  assert.equal(first.mood, mood + 12);
+  assert.ok(restored.log.some(entry => entry.text.includes('сдружились')));
+  assert.equal(C.chooseEvent(restored, 0), false);
+  assert.equal(restored.stock.wood, 8);
+});
+
+test('a quarrel lets a hungry colony keep its food at the cost of trust', () => {
+  const meta = C.emptyMeta(), s = C.create(19, meta);
+  s.tick = C.DAY * 8 - 1;
+  s.pause = false;
+  s.stock.food = 12;
+  assert.ok(C.advance(s, meta));
+  assert.ok(s.colonists.every(c => c.mood >= 60));
+  assert.equal(s.story.kind, 'quarrel');
+  const { first, second } = C.describeStory(s);
+  const stock = s.stock.food;
+  assert.ok(C.chooseEvent(s, 1));
+  assert.equal(s.stock.food, stock);
+  assert.equal(C.bond(s, first, second), -2);
+  assert.ok(s.log.some(entry => entry.text.includes('разошлись в молчании')));
+});
+
+test('friendship boosts a job only while a friend is nearby', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  s.pause = false;
+  const [iva, farmer] = s.colonists;
+  const pos = s.tiles.findIndex(tile => tile.type === 'plot');
+  s.tiles[pos].ready = 0;
+  farmer.pos = pos;
+  farmer.task = { job: 'farm', pos, path: [], work: 0 };
+  iva.pos = pos + 1;
+  iva.task = { job: 'rest', pos: iva.pos, path: [] };
+  s.bonds['0:1'] = 3;
+  const separated = JSON.parse(JSON.stringify(s));
+  separated.colonists[0].pos = C.home;
+  assert.ok(C.advance(s, meta));
+  assert.ok(C.advance(separated, meta));
+  assert.equal(farmer.task.work, separated.colonists[1].task.work * 1.1);
+});
+
+function until(s, meta, check, limit = 120) {
+  for (let i = 0; i < limit && !check(s); i++) {
+    if (s.offers.length) C.pick(s, s.offers[0].cards[0]);
+    else if (!s.event) assert.ok(C.advance(s, meta));
+    else throw new Error('Unexpected event: ' + s.event);
+  }
+  assert.ok(check(s));
+}
+
+test('landmarks can be restored into an old save without changing terrain or RNG', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const s = C.create(seed);
+    const terrain = JSON.stringify(s.tiles);
+    const rng = s.rng;
+    delete s.trails;
+    C.prepareTrails(s);
+    assert.equal(JSON.stringify(s.tiles), terrain);
+    assert.equal(s.rng, rng);
+    assert.equal(new Set(s.trails.locations.map(entry => entry.pos)).size, 3);
+    for (const site of s.trails.locations) {
+      assert.equal(C.journeyQuote(s, site.id, 0, 'careful').reason, '');
+      assert.equal(C.setOrder(s, site.pos, 'hut'), false);
+    }
+  }
+});
+
+test('outing leaves the camp, restores in the encounter and brings loot home once', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  s.pause = false;
+  assert.ok(C.sendJourney(s, 'landing', 0, 'quick'));
+  assert.equal(s.stock.food, 13);
+  assert.equal(C.sendJourney(s, 'grove', 1, 'quick'), false);
+  until(s, meta, current => current.event === 'journey');
+  assert.equal(C.campCrew(s).length, 2);
+  assert.equal(s.trails.active.stage, 'encounter');
+  const saved = JSON.parse(JSON.stringify(s));
+  assert.ok(C.chooseEvent(s, 0));
+  assert.ok(C.chooseEvent(saved, 0));
+  assert.equal(s.trails.active.stage, 'returning');
+  assert.equal(s.trails.completed.length, 0);
+  until(s, meta, current => current.trails.active === null);
+  until(saved, C.emptyMeta(), current => current.trails.active === null);
+  assert.deepEqual(saved, s);
+  assert.deepEqual(s.trails.completed[0].loot, { wood: 9, food: 4 });
+  assert.equal(C.campCrew(s).length, 3);
+  assert.equal(C.sendJourney(s, 'landing', 0, 'quick'), false);
+  assert.equal(s.colonists[0].skills.forage.level, 2);
+  assert.ok(s.offers.some(offer => offer.job === 'forage' && offer.id === 0));
+});
+
+test('scout preparation lowers risk and recalling before departure refunds provisions', () => {
+  const meta = C.emptyMeta();
+  meta.unlocked.push('scout');
+  const s = C.create(711, meta, { profession: 'scout' });
+  const risk = T.routes.landing.choices[1];
+  assert.equal(T.odds(risk, 'quick', s.colonists[0]), .45);
+  assert.equal(T.odds(risk, 'careful', s.colonists[2]), .05);
+  assert.ok(C.sendJourney(s, 'landing', 4, 'careful'));
+  assert.equal(s.stock.food, 11);
+  assert.ok(C.recallJourney(s));
+  assert.equal(s.stock.food, 16);
+  assert.equal(s.trails.completed.length, 0);
+  assert.equal(C.recallJourney(s), false);
+});
+
+test('trail perks change provisions, travel time and the displayed loot', () => {
+  const s = C.create(711);
+  const guide = s.colonists[0];
+  const normal = C.journeyQuote(s, 'landing', guide.id, 'quick');
+  guide.perks.push('pack', 'trailmark', 'trailfood');
+  const perked = C.journeyQuote(s, 'landing', guide.id, 'quick');
+  assert.equal(perked.food, normal.food - 1);
+  assert.ok(perked.steps < normal.steps);
+  assert.deepEqual(T.spoils(T.routes.landing.choices[0], guide), { wood: 9, food: 8 });
+});
+
+test('a completed pantry reduces flood losses and opens more protected food storage', () => {
+  const bare = C.create(711);
+  const protectedCamp = JSON.parse(JSON.stringify(bare));
+  protectedCamp.tiles[C.home - C.W].type = 'pantry';
+  for (const s of [bare, protectedCamp]) {
+    s.event = 'flood';
+    s.stock.wood = 7;
+    assert.equal(C.chooseEvent(s, 0), false);
+    assert.ok(C.chooseEvent(s, 1));
+  }
+  assert.equal(bare.stock.food, 8);
+  assert.equal(protectedCamp.stock.food, 14);
+  assert.equal(C.protectedFood(protectedCamp), C.protectedFood(bare) + 16);
+});
+
+test('herb garden refills medicine and awards healer experience', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const pos = C.home - C.W;
+  const c = s.colonists[2];
+  s.tiles[pos].type = 'herbs';
+  s.tiles[pos].ready = 0;
+  c.pos = pos;
+  c.task = { job: 'herbs', pos, path: [], work: 4 };
+  s.pause = false;
+  assert.ok(C.advance(s, meta));
+  assert.equal(s.stock.meds, 3);
+  assert.equal(c.skills.heal.xp, 2);
+  assert.ok(s.tiles[pos].ready > s.tick);
+});
+
+test('the signal tower requires a recovered lens and rescue waits one day', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const position = C.home - C.W;
+  assert.match(C.buildRestriction(s, 'beacon'), /линза/);
+  assert.equal(C.setOrder(s, position, 'beacon'), false);
+  s.trails.completed.push({ site: 'ridge', guide: 'Ива', loot: { meds: 3 } });
+  assert.ok(C.setOrder(s, position, 'beacon'));
+  assert.equal(C.setOrder(s, C.home + C.W - 1, 'beacon'), false);
+  s.tiles[position].type = 'beacon';
+  delete s.tiles[position].order;
+  assert.equal(C.lightSignal(s), false);
+  s.tick = 8 * C.DAY;
+  s.stock.food = 50;
+  assert.ok(C.lightSignal(s));
+  assert.equal(s.stock.wood, 10);
+  assert.equal(C.sendJourney(s, 'grove', 1, 'quick'), false);
+  assert.equal(s.result, null);
+  s.pause = false;
+  until(s, meta, current => current.result !== null);
+  assert.equal(s.result.ending, 'rescue');
+  assert.equal(s.result.survived, 9);
+  assert.equal(meta.wins, 1);
+  assert.equal(meta.rescues, 1);
+  assert.equal(meta.history[0].ending, 'rescue');
+});
+
+test('sending a signal does not award a rescue if the camp dies before help arrives', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  s.tiles[C.home - C.W].type = 'beacon';
+  s.trails.completed.push({ site: 'ridge', guide: 'Ива', loot: { meds: 3 } });
+  s.tick = 8 * C.DAY;
+  assert.ok(C.lightSignal(s));
+  s.tick = s.signal.due - 1;
+  s.stock.food = 0;
+  for (const c of s.colonists) { c.hp = 1; c.hunger = 100; }
+  s.pause = false;
+  assert.ok(C.advance(s, meta));
+  assert.equal(s.result.ending, 'lost');
+  assert.equal(meta.rescues, 0);
+});
+
+test('washed-out bridge blocks the trail until the queued repair reconnects it', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  s.event = 'flood';
+  assert.ok(C.chooseEvent(s, 1));
+  const crossing = s.tiles.findIndex(tile => tile.type === 'wreck');
+  assert.ok(crossing >= 0);
+  assert.match(C.journeyQuote(s, 'landing', 0, 'quick').reason, /перекрыт/);
+  assert.ok(C.setOrder(s, crossing, 'repair'));
+  s.focus = 'build'; s.pause = false;
+  until(s, meta, current => current.tiles[crossing].type === 'bridge');
+  assert.equal(C.journeyQuote(s, 'landing', 0, 'quick').reason, '');
+  assert.ok(s.log.some(entry => entry.text.includes('Мостки восстановлены')));
+});
+
+test('a severe wind damages the roof, and repairing it restores the missing bed', () => {
+  const meta = C.emptyMeta();
+  meta.unlocked.push('severe');
+  const s = C.create(711, meta, { mode: 'severe' });
+  s.tick = 6 * C.DAY - 1;
+  s.pause = false;
+  assert.ok(C.advance(s, meta));
+  assert.equal(s.event, 'gale');
+  assert.ok(C.chooseEvent(s, 1));
+  assert.equal(C.shelters(s), 1);
+  const suggestion = C.campSuggestion(s);
+  assert.equal(suggestion.type, 'mend');
+  assert.ok(C.setOrder(s, suggestion.pos, suggestion.type));
+  assert.equal(C.settlementReport(s).bedsQueued, 1);
+  until(s, meta, current => C.shelters(current) === 2);
+});
+
+test('map codes round-trip and preserve the terrain and landmarks across scenarios', () => {
+  for (const seed of [0, 711, 827594328, 0xffffffff]) {
+    const code = C.codeFor(seed);
+    assert.equal(C.seedFromCode(code.toLowerCase()), seed);
+    const original = C.create(seed);
+    const copy = C.create(C.seedFromCode(code), C.emptyMeta(), { mode: 'gentle' });
+    assert.deepEqual(copy.tiles, original.tiles);
+    assert.deepEqual(copy.trails.locations, original.trails.locations);
+    assert.ok(copy.stock.food > original.stock.food);
+  }
+  assert.equal(C.seedFromCode('ZZZZZZZ'), null);
+  assert.equal(C.seedFromCode('XR 19'), null);
+});
+
+test('unlocked starts place the crossing in different locations and retain a route to the river landing', () => {
+  const meta = C.emptyMeta();
+  meta.unlocked.push('wagon', 'orchard');
+  for (const [scenario, row] of [['standard', 12], ['wagon', 10], ['orchard', 14]]) {
+    for (const seed of [711, 12, 0xffffffff]) {
+      const state = C.create(seed, meta, { scenario });
+      const crossing = state.tiles.findIndex(tile => tile.type === 'bridge');
+      assert.equal(Math.floor(crossing / C.W), row);
+      assert.equal(C.journeyQuote(state, 'landing', 0, 'quick').reason, '');
+      state.event = 'flood';
+      assert.ok(C.chooseEvent(state, 1));
+      assert.equal(state.tiles[crossing].type, 'wreck');
+      assert.equal(C.journeyQuote(state, 'landing', 0, 'quick').reason, 'Путь к тропе перекрыт.');
+      assert.ok(C.setOrder(state, crossing, 'repair'));
+    }
+  }
+});
+
+test('winter gate and archive support old metadata, bounded history and a harder forecast', () => {
+  const meta = { embers: 9, runs: 4, wins: 0, best: 0, unlocked: [] };
+  assert.equal(C.create(711, meta, { mode: 'severe' }).mode, 'valley');
+  assert.ok(C.unlock(meta, 'severe'));
+  const s = C.create(711, meta, { mode: 'severe' });
+  assert.equal(s.mode, 'severe');
+  assert.equal(C.settlementReport(s).outlook[2].weather, 'cold');
+  assert.equal(C.settlementReport(s).fuelPerNight, 6);
+  s.tick = C.DAY * 8;
+  assert.ok(C.finish(s, meta));
+  assert.equal(s.result.embers, 5);
+  assert.equal(meta.history[0].number, 5);
+  assert.equal(meta.history[0].mode, 'severe');
+  assert.equal(C.finish(s, meta), false);
+  for (let i = 0; i < 26; i++) C.finish(C.create(i, meta), meta);
+  assert.equal(meta.history.length, 24);
+  assert.equal(meta.history[0].seed, 25);
+  assert.equal(meta.history.at(-1).seed, 2);
+});
+
+test('forecast suggests one reachable project and respects a queued shelter', () => {
+  const s = C.create(711);
+  const starting = C.settlementReport(s);
+  assert.equal(starting.foodPerDay, 9);
+  assert.equal(starting.nextCold, 4);
+  const suggested = C.campSuggestion(s);
+  assert.equal(suggested.type, 'hut');
+  assert.ok(C.setOrder(s, suggested.pos, suggested.type));
+  assert.equal(C.settlementReport(s).bedsQueued, 2);
+  assert.equal(C.campSuggestion(s).type, 'plot');
+});
+
+test('doctor and patient meet at the infirmary before consuming medicine', () => {
+  const meta = C.emptyMeta();
+  meta.unlocked.push('medic');
+  const s = C.create(711, meta, { profession: 'medic' });
+  const clinic = C.home - C.W * 2;
+  s.tiles[clinic].type = 'infirmary';
+  const [patient, , doctor] = s.colonists;
+  patient.pos = C.home + C.W * 2 - 1;
+  patient.hp = 77; patient.sick = 45;
+  s.pause = false;
+  assert.ok(C.advance(s, meta));
+  assert.equal(patient.task.job, 'recover');
+  assert.equal(doctor.task.job, 'heal');
+  assert.equal(doctor.task.clinic, true);
+  assert.equal(s.stock.meds, 2);
+  assert.notEqual(patient.pos, doctor.task.pos);
+  const beforeCare = JSON.parse(JSON.stringify(s));
+  until(s, meta, current => current.stock.meds === 1, 35);
+  assert.equal(patient.sick, 0);
+  assert.equal(patient.task, null);
+  assert.equal(patient.pos, doctor.pos);
+  assert.equal(C.bond(s, patient, doctor), 2);
+  assert.ok(C.sendJourney(beforeCare, 'ridge', doctor.id, 'quick'));
+  assert.ok(C.advance(beforeCare, C.emptyMeta()));
+  assert.notEqual(beforeCare.colonists[0].task?.job, 'recover');
+});
+
+test('a reduced ration saves one camp meal, lowers morale and updates the forecast', () => {
+  const meta = C.emptyMeta(), full = C.create(711, meta);
+  full.pause = false; full.tick = 15;
+  const light = JSON.parse(JSON.stringify(full));
+  assert.ok(C.setRations(light, 'light'));
+  assert.ok(C.advance(full, meta));
+  assert.ok(C.advance(light, meta));
+  assert.equal(light.stock.food, full.stock.food + 3);
+  assert.ok(light.colonists[0].mood < full.colonists[0].mood);
+  assert.equal(C.settlementReport(light).foodPerDay, 6);
+  assert.ok(C.setRations(light, 'full'));
+  assert.equal(C.settlementReport(light).foodPerDay, 9);
+});
+
+test('bedroom plans clear trees and finish across narrow or forested terrain', () => {
+  for (const seed of [711, 8, 15, 32, 35, 0xffffffff]) {
+    const meta = C.emptyMeta(), s = C.create(seed, meta);
+    const anchor = C.nearbyRoom(s);
+    const plan = C.roomPlan(anchor, s);
+    assert.equal(plan.length, 16);
+    assert.ok(C.queueRoom(s, anchor));
+    assert.equal(s.stock.wood, 18);
+    assert.equal(C.indoorBeds(s).length, 0);
+    s.pause = false;
+    until(s, meta, live => plan.every(({pos}) => !live.tiles[pos].order), 140);
+    assert.deepEqual(C.indoorBeds(s), plan.filter(cell => cell.type === 'bed').map(cell => cell.pos));
+    assert.ok(plan.filter(cell => ['bed', 'floor'].includes(cell.type)).every(({pos}) => s.tiles[pos].floor));
+    assert.equal(C.shelters(s), 4);
+  }
+});
+
+test('dismantling an ordinary wall opens the room and removes its beds from shelter capacity', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const anchor = C.nearbyRoom(s);
+  const plan = C.roomPlan(anchor, s);
+  for (const { pos, type } of plan) {
+    s.tiles[pos].type = type === 'floor' ? 'grass' : type;
+    s.tiles[pos].floor = type === 'bed' || type === 'floor';
+  }
+  assert.equal(C.indoorBeds(s).length, 2);
+  const entrance = plan.find(cell => cell.type === 'door').pos;
+  s.tiles[entrance].type = 'wall';
+  assert.equal(C.indoorBeds(s).length, 0);
+  assert.ok(C.setOrder(s, entrance, 'door'));
+  s.pause = false;
+  until(s, meta, live => live.tiles[entrance].type === 'door', 35);
+  assert.equal(C.indoorBeds(s).length, 2);
+  const wall = plan.find(cell => cell.pos === anchor + 1).pos;
+  assert.equal(s.tiles[wall].type, 'wall');
+  assert.ok(C.setOrder(s, wall, 'dismantle'));
+  s.pause = false;
+  until(s, meta, live => live.tiles[wall].type === 'grass', 40);
+  assert.equal(C.indoorBeds(s).length, 0);
+  assert.equal(C.shelters(s), 2);
+});
+
+test('an accessible dining table gives a mood bonus only inside an enclosed room', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const plan = C.roomPlan(C.nearbyRoom(s), s);
+  for (const { pos, type } of plan) s.tiles[pos].type = type === 'floor' ? 'table' : type;
+  const outdoors = JSON.parse(JSON.stringify(s));
+  outdoors.tiles[plan[1].pos].type = 'grass';
+  for (const state of [s, outdoors]) {
+    state.tick = 15; state.pause = false;
+    assert.ok(C.advance(state, meta));
+  }
+  assert.ok(s.colonists[0].mood > outdoors.colonists[0].mood + 2.9);
+  assert.equal(s.stock.food, outdoors.stock.food);
+});
+
+test('the expanded map has accessible meadows, stone, ruins and fishing spots', () => {
+  for (const seed of [711, 12, 0xffffffff]) {
+    const s = C.create(seed);
+    assert.equal(s.tiles.length, 34 * 25);
+    assert.ok(s.tiles.some(tile => tile.type === 'pond'));
+    assert.ok(s.tiles.some(tile => tile.type === 'reeds'));
+    const actions = { meadow: 'gather', rocks: 'mine', ruin: 'salvage', pond: 'fish' };
+    for (const site of C.landmarks) assert.ok(C.setOrder(s, C.landmarkPosition(site), actions[site.id]), site.id);
+  }
+});
+
+test('quarrying supplies stone walls without using wood', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const source = C.landmarkPosition(C.landmarks.find(site => site.id === 'rocks'));
+  assert.ok(C.setOrder(s, source, 'mine'));
+  s.pause = false;
+  until(s, meta, current => current.stock.stone === 7, 68);
+  assert.equal(s.tiles[source].type, 'grass');
+  const pos = C.home - C.W;
+  assert.ok(C.setOrder(s, pos, 'stoneWall'));
+  const builder = s.colonists[2];
+  builder.pos = C.home;
+  builder.task = { job: 'build', pos, path: [], work: 5, project: 'stoneWall' };
+  const wood = s.stock.wood;
+  assert.ok(C.advance(s, meta));
+  assert.equal(s.tiles[pos].type, 'stoneWall');
+  assert.equal(s.stock.stone, 4);
+  assert.ok(s.stock.wood >= wood);
+});
+
+test('batch mining supplies automatic smelting for iron and copper blueprints', () => {
+  const meta = C.emptyMeta(), state = C.create(711);
+  const furnace = C.home - C.W, copper = C.home - C.W + 1, iron = C.home - 2 * C.W;
+  const wall = C.home - 1, stove = C.home + 1, floor = C.home + C.W + 1;
+  state.tiles[copper].type = 'copperVein';
+  state.tiles[iron].type = 'ironVein';
+  state.stock.stone = 9;
+  state.stock.wood = 50;
+  assert.equal(C.queuePlacement(state, [copper, iron, C.home], 'mineArea'), 2);
+  assert.ok(C.setOrder(state, furnace, 'smelter'));
+  assert.ok(C.setOrder(state, wall, 'ironWall'));
+  assert.ok(C.setOrder(state, stove, 'stove'));
+  assert.ok(C.setOrder(state, floor, 'stoneFloor'));
+  state.pause = false;
+  until(state, meta, s => s.tiles[wall].type === 'ironWall' && s.tiles[stove].type === 'stove' && s.tiles[floor].floor);
+  assert.equal(state.tiles[furnace].type, 'smelter');
+  assert.equal(state.tiles[floor].floorKind, 'stoneFloor');
+  assert.equal(state.stock.stone, 0);
+  assert.equal(state.stock.iron, 0);
+  assert.equal(state.stock.copper, 1);
+  assert.equal(state.stock.ironOre, 4);
+  assert.equal(state.stock.copperOre, 2);
+});
+
+test('wildlife can be hunted after a reload and a tamed goat produces milk', () => {
+  const meta = C.emptyMeta(), state = C.create(711);
+  const rabbit = C.activeAnimals(state).find(animal => animal.kind === 'rabbit');
+  const goat = C.activeAnimals(state).find(animal => animal.kind === 'goat');
+  const pen = C.home - C.W;
+  assert.equal(C.orderAnimal(state, goat.id, 'tame'), false);
+  state.tiles[pen].type = 'pen';
+  goat.pos = goat.from = goat.origin = C.home - 2 * C.W + 1;
+  rabbit.pos = rabbit.from = rabbit.origin = C.home + 1;
+  assert.ok(C.orderAnimal(state, rabbit.id, 'hunt'));
+  assert.ok(C.orderAnimal(state, goat.id, 'tame'));
+  const resumed = JSON.parse(JSON.stringify(state));
+  resumed.pause = false;
+  const hunted = resumed.animals[rabbit.id], tamed = resumed.animals[goat.id];
+  until(resumed, meta, () => hunted.returnAt && tamed.pen === pen);
+  assert.equal(C.activeAnimals(resumed).includes(hunted), false);
+  assert.ok(resumed.log.some(entry => entry.text.includes('возвращается с охоты')));
+  const milkAt = tamed.milkAt;
+  until(resumed, meta, () => tamed.milkAt > milkAt);
+  assert.ok(C.setOrder(resumed, pen, 'dismantle'));
+  until(resumed, meta, () => tamed.pen === undefined);
+  until(resumed, meta, () => {
+    if (resumed.event === 'traveler') assert.ok(C.chooseEvent(resumed, 1));
+    return C.activeAnimals(resumed).includes(hunted);
+  });
+});
+
+test('a copper stove heats only an enclosed room even with mixed wall materials', () => {
+  const state = C.create(711);
+  const plan = C.roomPlan(C.nearbyRoom(state), state);
+  const stove = plan.find(cell => cell.type === 'floor').pos;
+  const bedPositions = plan.filter(cell => cell.type === 'bed').map(cell => cell.pos);
+  const wall = plan[1].pos;
+  for (const [index, { pos, type }] of plan.entries()) {
+    state.tiles[pos].type = pos === stove ? 'stove' : type === 'floor' ? 'grass' :
+      type === 'wall' ? index % 2 ? 'stoneWall' : 'ironWall' : type;
+  }
+  assert.deepEqual(C.heatedBeds(state), bedPositions);
+  state.tiles[wall].type = 'grass';
+  assert.deepEqual(C.heatedBeds(state), []);
+});
+
+test('upgrading an existing valley preserves building orders and seeds wildlife only once', () => {
+  const state = C.create(711);
+  const pos = state.tiles.findIndex(tile => tile.type === 'copperVein');
+  state.tiles[pos].type = 'grass';
+  assert.ok(C.setOrder(state, pos, 'floor'));
+  delete state.animals;
+  delete state.stock.copperOre;
+  C.expandSave(state);
+  assert.equal(state.tiles[pos].order, 'floor');
+  assert.equal(state.stock.copperOre, 0);
+  assert.deepEqual(new Set(state.animals.map(animal => animal.kind)), new Set(['rabbit', 'deer', 'goat']));
+  state.animals[0].returnAt = 90;
+  const saved = JSON.stringify(state);
+  C.expandSave(state);
+  assert.equal(JSON.stringify(state), saved);
+});
+
+test('fishing recovers over time while the abandoned camp pays out once', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const pond = C.landmarkPosition(C.landmarks.find(site => site.id === 'pond'));
+  assert.ok(C.setOrder(s, pond, 'fish'));
+  s.pause = false;
+  until(s, meta, current => current.tiles[pond].ready > current.tick, 65);
+  assert.equal(C.setOrder(s, pond, 'fish'), false);
+  const ruins = C.landmarkPosition(C.landmarks.find(site => site.id === 'ruin'));
+  assert.ok(C.setOrder(s, ruins, 'salvage'));
+  until(s, meta, current => current.tiles[ruins].type === 'clearedRuin', 65);
+  assert.equal(s.stock.stone, 4);
+  assert.equal(C.setOrder(s, ruins, 'salvage'), false);
+});
+
+test('the enlarged grid migrates old structures, colonist paths and in-flight journeys once', () => {
+  const state = C.create(711);
+  const old = pos => (Math.floor(pos / C.W) - 5) * 18 + pos % C.W - 5;
+  const target = C.home - C.W;
+  state.tiles[target].type = 'wall';
+  state.tiles[target].floor = true;
+  const middle = Array.from({length: 15}, (_, row) => state.tiles.slice((row + 5) * C.W + 5, (row + 5) * C.W + 23)).flat();
+  for (let row = 0; row < 15; row++) middle[row * 18 + 17] = { type: 'tree', variant: 0 };
+  for (const c of state.colonists) {
+    c.pos = old(c.pos);
+    c.from = old(c.from);
+  }
+  state.colonists[0].task = { job: 'rest', pos: old(C.home), path: [old(C.home)] };
+  state.trails = { locations: [{ id: 'landing', pos: 126 }], completed: [],
+    active: { site: 'landing', guide: 1, stage: 'walking', path: [old(C.home - 1), old(C.home - 2)] } };
+  state.tiles = middle;
+  delete state.stock.stone;
+  C.expandSave(state);
+  assert.equal(state.tiles[target].type, 'wall');
+  assert.equal(state.tiles[target].floor, true);
+  assert.equal(state.colonists[0].pos, C.home - 1);
+  assert.deepEqual(state.colonists[0].task.path, [C.home]);
+  assert.deepEqual(state.trails.active.path, [C.home - 1, C.home - 2]);
+  assert.equal(state.trails.locations[0].pos, 12 * C.W + 5);
+  assert.equal(state.stock.stone, 0);
+  const ridge = C.landmarkPosition(C.landmarks.find(site => site.id === 'rocks'));
+  assert.ok(C.setOrder(state, ridge, 'mine'));
+  const saved = JSON.stringify(state);
+  C.expandSave(state);
+  assert.equal(JSON.stringify(state), saved);
+});
