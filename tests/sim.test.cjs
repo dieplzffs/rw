@@ -1325,7 +1325,7 @@ test('wildlife can be hunted after a reload and a tamed goat produces milk', () 
   });
 });
 
-test('small game hunts stage a windup and impact before leaving exactly one haul', () => {
+test('small game hunts stage a windup and impact before leaving exactly one carcass', () => {
   for (const kind of ['rabbit', 'deer', 'goat']) {
     const meta = C.emptyMeta(), state = C.create(711, meta);
     const hunter = state.colonists[0], animal = state.animals.find(entry => entry.kind === kind);
@@ -1334,6 +1334,7 @@ test('small game hunts stage a windup and impact before leaving exactly one haul
     hunter.pos = C.home;
     animal.pos = animal.from = animal.origin = C.home + 1;
     assert.ok(C.orderAnimal(state, animal.id, 'hunt'));
+    if (kind === 'rabbit') hunter.perks.push('fieldDress');
     hunter.task = { job: 'hunt', animal: animal.id, pos: animal.pos, path: [], work: 0 };
     state.pause = false;
     const events = [], food = state.stock.food;
@@ -1350,17 +1351,20 @@ test('small game hunts stage a windup and impact before leaving exactly one haul
     assert.equal(hits[0].attacker, hunter.id);
     assert.equal(hits[0].fallen.kind, kind);
     assert.equal(state.stock.food, food);
-    assert.deepEqual(state.piles, [{ pos: animal.pos, key: 'food', amount: C.species[kind].food }]);
+    const key = 'carcass-' + kind + (kind === 'rabbit' ? '-dressed' : '');
+    assert.deepEqual(state.piles, [{ pos: animal.pos, key, amount: 1 }]);
+    assert.equal(C.carcasses[key].food, C.species[kind].food + (kind === 'rabbit' ? 4 : 0));
   }
 });
 
-test('hunting a boar stages strikes and its loot becomes usable only after hauling', () => {
+test('a boar carcass can be hauled to storage, recovered after reload and butchered into meat once', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const hunter = s.colonists[0], boar = s.animals.find(animal => animal.kind === 'boar');
   s.colonists[1].dead = s.colonists[2].dead = true;
   hunter.pos = C.home;
   boar.pos = boar.from = boar.origin = C.home + 1;
-  const yard = C.home - C.W;
+  const yard = C.home - C.W, table = yard + 1;
+  s.tiles[table].type = 'grass';
   assert.equal(C.queuePlacement(s, [yard], 'stockpile'), 1);
   assert.ok(C.orderAnimal(s, boar.id, 'hunt'));
   hunter.task = { job: 'hunt', animal: boar.id, pos: boar.pos, path: [], work: 0 };
@@ -1369,18 +1373,29 @@ test('hunting a boar stages strikes and its loot becomes usable only after hauli
   assert.ok(C.takeEffects(s).some(event => event.kind === 'windup'));
   until(s, meta, () => boar.returnAt !== undefined);
   assert.equal(s.stock.food, 16);
-  assert.deepEqual(s.piles, [{ pos: boar.pos, key: 'food', amount: 16 }]);
+  assert.deepEqual(s.piles, [{ pos: boar.pos, key: 'carcass-boar', amount: 1 }]);
   assert.ok(C.takeEffects(s).some(event => event.kind === 'counter'));
   assert.equal(hunter.ailment, 'bruise');
-  until(s, meta, () => hunter.carry?.amount === 8);
+  until(s, meta, () => hunter.carry?.key === 'carcass-boar');
   const resumed = JSON.parse(JSON.stringify(s));
   C.expandSave(resumed);
   const resumedHunter = resumed.colonists[0];
   until(resumed, meta, () => !resumedHunter.carry);
   assert.equal(resumedHunter.pos, yard);
-  assert.equal(resumed.stock.food, 24);
-  assert.deepEqual(C.stackAt(resumed, yard), { pos: yard, key: 'food', amount: 8 });
-  assert.equal(resumed.piles[0].amount, 8);
+  assert.equal(resumed.stock.food, 16);
+  assert.deepEqual(C.stackAt(resumed, yard), { pos: yard, key: 'carcass-boar', amount: 1 });
+  assert.deepEqual(resumed.piles, []);
+  assert.ok(C.setOrder(resumed, table, 'butcherTable'));
+  until(resumed, meta, () => resumedHunter.task?.job === 'butcher' && resumedHunter.carry?.key === 'carcass-boar', 40);
+  assert.equal(C.stackAt(resumed, yard), undefined);
+  assert.equal(C.carcassCount(resumed), 1);
+  const atTable = structuredClone(resumed);
+  until(atTable, meta, live => live.piles.some(pile => pile.key === 'food' && pile.amount === 16), 16);
+  assert.equal(C.carcassCount(atTable), 0);
+  assert.deepEqual(atTable.piles.find(pile => pile.key === 'food'), { pos: table, key: 'food', amount: 16 });
+  assert.equal(atTable.colonists[0].skills.cook.xp, 2);
+  until(atTable, meta, live => C.stackAt(live, yard)?.key === 'food', 14);
+  assert.ok(C.stackAt(atTable, yard).amount > 0);
 });
 
 test('removing a storage zone reroutes a loaded worker to camp without losing the load', () => {

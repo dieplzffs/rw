@@ -1140,7 +1140,7 @@ test('a rabbit hunt draws the combat windup and strike with a short fall', async
   assert.ok((await snapshot(page)).state.animals.find(animal => animal.id === rabbit.id).returnAt);
 });
 
-test('touch can mark a stockpile, hunt a boar and show combat and delivery on the map', async t => {
+test('touch can hunt a boar, store its carcass and build a butcher table from the carcass card', async t => {
   const state = C.create(711), hunter = state.colonists[0];
   const boar = state.animals.find(animal => animal.kind === 'boar');
   hunter.pos = hunter.from = C.home;
@@ -1166,15 +1166,23 @@ test('touch can mark a stockpile, hunt a boar and show combat and delivery on th
   await tap(page, 'Скорость 1×');
   await tap(page, 'Запустить время');
   await page.waitForFunction(() => window.haulLabels.has('−4') && window.haulLabels.has('−8') &&
-    window.haulLabels.has('+8 пищи'), undefined, { timeout: 12500 });
+    window.haulLabels.has('+1 туша кабана'), undefined, { timeout: 12500 });
   await page.locator('#play').tap();
   const stored = (await snapshot(page)).state.stacks.find(stack => stack.pos === C.home - C.W);
-  assert.equal(stored.key, 'food');
-  assert.ok(stored.amount > 0);
+  assert.deepEqual(stored, { pos: C.home - C.W, key: 'carcass-boar', amount: 1 });
   await page.locator('#center').tap();
   await page.touchscreen.tap(195, 386);
   await page.getByText('Хранится в ячейке').waitFor();
-  await page.getByText(stored.amount + ' / 75 пищи', { exact: true }).waitFor();
+  await page.getByText('1 / 1 туша кабана', { exact: true }).waitFor();
+  await tap(page, /^Поставить разделочный стол/);
+  await page.touchscreen.tap(231, 386);
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(() => window.haulLabels.has('+16 мяса'), undefined, { timeout: 16000 });
+  await tap(page, 'Пауза');
+  const butchered = (await snapshot(page)).state;
+  assert.equal(butchered.tiles[C.home - C.W + 1].type, 'butcherTable');
+  assert.equal(C.carcassCount(butchered), 0);
+  assert.ok(butchered.piles.some(pile => pile.key === 'food' && pile.amount === 16));
 });
 
 test('tapping a marked boar leaves combat moving and refreshes its card', async t => {
