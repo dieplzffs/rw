@@ -526,6 +526,42 @@ test('a landmark can be opened with a thumb-sized tap from the overview', async 
   await page.getByRole('heading', { name: 'Старый причал' }).waitFor();
 });
 
+test('the map overview leaves smooth fog beyond the playable tiles in snowy weather', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  state.weather = 'cold';
+  const page = await mobile(t, { state, meta });
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      render(canvas, state, view, ...args);
+      if (view.scale <= view.min * 1.01) {
+        window.overview = { top: Math.round(view.y), labels: ColonyArt.siteLabels(canvas, view, state) };
+      }
+    };
+  });
+  await tap(page, 'Походы');
+  await tap(page, /^Обзор долины/);
+  await page.waitForFunction(() => window.overview?.top > 30);
+  const [outside, inside] = await page.locator('#world').evaluate(canvas => {
+    const g = canvas.getContext('2d');
+    const { top, labels } = window.overview;
+    function spread(y) {
+      const { data } = g.getImageData(8, y, canvas.width - 16, 1);
+      const overlaps = labels.filter(label => y >= Math.floor(label.y) && y <= Math.ceil(label.y + label.height));
+      return Math.max(...[0, 1, 2].map(channel => {
+        const colors = data.filter((_, index) => {
+          const x = 8 + Math.floor(index / 4);
+          return index % 4 === channel && !overlaps.some(label => x >= Math.floor(label.x) && x <= Math.ceil(label.x + label.width));
+        });
+        return Math.max(...colors) - Math.min(...colors);
+      }));
+    }
+    return [[-27, -15, -3].map(offset => spread(top + offset)), spread(top + 15)];
+  });
+  assert.ok(outside.every(spread => spread <= 2), 'outside color variation: ' + outside.join(', '));
+  assert.ok(inside > 16, 'playable terrain remains visible');
+});
+
 test('a player can recover the lens, build the tower, call for help and finish early', { timeout: 45000 }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 7 * C.DAY + 8;
