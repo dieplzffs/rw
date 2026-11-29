@@ -1025,6 +1025,49 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
   assert.ok((await snapshot(page)).state.colonists[1].perks.includes(offer.cards[0]));
 });
 
+test('wall runs render flush with corners, doors, mixed materials and queued sections', async t => {
+  const page = await mobile(t);
+  const pixels = await page.evaluate(() => {
+    const state = Colony.create(711, Colony.emptyMeta(), { mapVersion: 1, scenario: 'pioneers' });
+    const { T } = ColonyArt, { W } = Colony, left = 34, top = 30;
+    const canvas = document.createElement('canvas'), scale = 2;
+    canvas.width = 6 * T * scale;
+    canvas.height = 6 * T * scale;
+    const view = { x: -left * T * scale, y: -top * T * scale, scale, min: .1 };
+    const pos = (x, y) => (top + y) * W + left + x;
+    for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+      state.tiles[pos(x, y)] = { type: 'grass', biome: 'pinewood', variant: 0 };
+    }
+    const paint = () => ColonyArt.render(canvas, state, view, 0, 1, null, null, null);
+    const sample = (x, y) => [...canvas.getContext('2d').getImageData(x * scale, y * scale, 1, 1).data].slice(0, 3);
+    paint();
+    const emptySide = sample(T * 1.5 + 9, T * 1.5);
+    for (const [x, y, type] of [
+      [0, 0, 'wall'], [1, 0, 'wall'], [2, 0, 'wall'], [3, 0, 'stoneWall'],
+      [1, 1, 'wall'], [1, 2, 'door'], [1, 3, 'wall'], [2, 3, 'blockWall'], [3, 3, 'ironWall']
+    ]) state.tiles[pos(x, y)].type = type;
+    state.tiles[pos(1, 4)].order = 'wall';
+    state.tiles[pos(1, 5)].order = 'wall';
+    ColonyArt.invalidateTerrain();
+    paint();
+    return {
+      emptySide, wallSide: sample(T * 1.5 + 9, T * 1.5),
+      seam: [-3, -1, 0, 1, 3].map(offset => sample(T + offset, T / 2)),
+      junction: sample(T * 1.5, T),
+      doorJoin: sample(T * 1.5, T * 2),
+      stoneJoin: sample(T * 3 + 2, T / 2),
+      planJoin: sample(T * 1.5, T * 5 + 1)
+    };
+  });
+  const matches = (pixel, color) => pixel.every((value, channel) => Math.abs(value - color[channel]) <= 2);
+  assert.deepEqual(pixels.wallSide, pixels.emptySide);
+  assert.ok(pixels.seam.every(pixel => matches(pixel, [171, 129, 91])), JSON.stringify(pixels.seam));
+  assert.ok(matches(pixels.junction, [171, 129, 91]), JSON.stringify(pixels.junction));
+  assert.ok(matches(pixels.doorJoin, [152, 113, 79]), JSON.stringify(pixels.doorJoin));
+  assert.ok(matches(pixels.stoneJoin, [135, 135, 127]), JSON.stringify(pixels.stoneJoin));
+  assert.ok(matches(pixels.planJoin, [178, 229, 205]), JSON.stringify(pixels.planJoin));
+});
+
 test('graphics swaps the live world and portraits without resetting the colony', async t => {
   const state = C.create(711);
   const page = await mobile(t, { state, meta: C.emptyMeta() });
