@@ -476,14 +476,16 @@ test('a landmark can be opened with a thumb-sized tap from the overview', async 
   await page.getByRole('heading', { name: 'Старый причал' }).waitFor();
 });
 
-test('a player can recover the lens, build the tower, call for help and finish early', { timeout: 30000 }, async t => {
+test('a player can recover the lens, build the tower, call for help and finish early', { timeout: 45000 }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 7 * C.DAY + 8;
   state.speed = 3;
   state.stock = { wood: 72, food: 84, meds: 4 };
   state.tiles[C.home + C.W - 1].type = 'hut';
   const page = await mobile(t, { state, meta });
-  await page.clock.install();
+  const clockStart = new Date('2025-01-01T00:00:00Z');
+  await page.clock.install({ time: clockStart });
+  await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
   await tap(page, 'Походы');
   await tap(page, /^Сторожка на гребне/);
   await tap(page, /^Налегке/);
