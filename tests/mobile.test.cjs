@@ -615,7 +615,7 @@ test('touch can mark a stockpile, hunt a boar and show combat and delivery on th
   await tap(page, 'Готово');
   await tap(page, 'Походы');
   await tap(page, /^Живность и рудники/);
-  await tap(page, /^Кабан/);
+  await page.getByRole('button', { name: /^Кабан/ }).first().tap();
   await tap(page, /^Отметить для охоты/);
   await tap(page, 'Скорость 1×');
   await tap(page, 'Запустить время');
@@ -641,10 +641,37 @@ test('tapping a marked boar leaves combat moving and refreshes its card', async 
   await tap(page, 'Закрыть');
   await tap(page, 'Запустить время');
   await page.touchscreen.tap(195, 422);
+  await card.getByText('Готовится отбиваться').waitFor();
   await card.getByText(/Здоровье (12|8|4) из 16/).waitFor();
   await card.getByText(/Охота завершена/).waitFor();
   assert.equal(await card.isVisible(), true);
   assert.equal(await card.getByRole('button', { name: 'Снять задание' }).count(), 0);
+});
+
+test('the frontier directory takes a phone player to a new fishing site', async t => {
+  const page = await mobile(t);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      const pos = state.frontierSites.willow;
+      window.fishingPoint = {
+        x: view.x + (pos % Colony.W + .5) * ColonyArt.T * view.scale,
+        y: view.y + (Math.floor(pos / Colony.W) + .5) * ColonyArt.T * view.scale
+      };
+      render(canvas, state, view, ...args);
+    };
+  });
+  await tap(page, 'Походы');
+  await tap(page, /^Ивовая заводь/);
+  await page.locator('#map-tip').getByText('Ивовая заводь', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.fishingPoint?.x > 0 && window.fishingPoint?.x < 390 &&
+    window.fishingPoint?.y > 0 && window.fishingPoint?.y < 844);
+  const point = await page.evaluate(() => window.fishingPoint);
+  await page.touchscreen.tap(point.x, point.y);
+  await page.getByRole('heading', { name: 'Рыбное место' }).waitFor();
+  await tap(page, 'Отправить на рыбалку');
+  const { state } = await snapshot(page);
+  assert.equal(state.tiles[state.frontierSites.willow].order, 'fish');
 });
 
 test('work assignments are touch-sized, persist and lead to a mining card choice', async t => {

@@ -758,12 +758,72 @@ test('an accessible dining table gives a mood bonus only inside an enclosed room
 test('the expanded map has accessible meadows, stone, ruins and fishing spots', () => {
   for (const seed of [711, 12, 0xffffffff]) {
     const s = C.create(seed);
-    assert.equal(s.tiles.length, 34 * 25);
+    assert.equal(s.tiles.length, 56 * 42);
     assert.ok(s.tiles.some(tile => tile.type === 'pond'));
     assert.ok(s.tiles.some(tile => tile.type === 'reeds'));
     const actions = { meadow: 'gather', rocks: 'mine', ruin: 'salvage', pond: 'fish' };
     for (const site of C.landmarks) assert.ok(C.setOrder(s, C.landmarkPosition(site), actions[site.id]), site.id);
   }
+});
+
+test('frontier biomes form large regions with reachable work sites and seeded variation', () => {
+  const shape = ['slate', 'willow', 'pinewood', 'upland'];
+  for (const seed of [0, 711, 712, 0xffffffff]) {
+    const state = C.create(seed);
+    assert.deepEqual(C.create(seed).tiles, state.tiles);
+    for (const biome of shape) assert.ok(state.tiles.filter(tile => tile.biome === biome).length > 80, biome);
+    assert.ok(state.tiles.filter(tile => tile.biome === 'slate' && tile.type === 'rock').length > 30);
+    assert.ok(state.tiles.filter(tile => tile.biome === 'willow' && tile.type === 'pond').length > 30);
+    for (const [site, order] of [['highpass', 'mineIron'], ['willow', 'fish'], ['pinefen', 'mineCopper']]) {
+      const pos = state.frontierSites[site];
+      assert.ok(C.mapSites(state).some(entry => entry.id === site && entry.pos === pos));
+      assert.ok(C.setOrder(state, pos, order), site);
+    }
+    assert.ok(state.animals.filter(animal => animal.kind === 'deer').length > 4);
+  }
+  assert.notDeepEqual(C.create(711).frontierSites, C.create(712).frontierSites);
+});
+
+test('deer flee settlers and spread alarm to nearby herd members', () => {
+  const state = C.create(711), meta = C.emptyMeta(), person = state.colonists[0];
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  person.pos = person.from = C.home;
+  person.energy = 36;
+  person.task = { job: 'rest', pos: C.home, path: [] };
+  for (let x = 1; x <= 8; x++) state.tiles[C.home + x].type = 'grass';
+  const animal = (id, pos) => ({ id, kind: 'deer', pos, from: pos, origin: pos });
+  const near = animal(2, C.home + 3), far = animal(4, C.home + 5);
+  state.animals = [near, far];
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(near.behavior, 'fleeing');
+  assert.equal(far.behavior, 'fleeing');
+  assert.ok(C.advance(state, meta));
+  assert.equal(Math.abs(near.pos % C.W - C.home % C.W) +
+    Math.abs(Math.floor(near.pos / C.W) - Math.floor(C.home / C.W)), 4);
+  const saved = JSON.parse(JSON.stringify(state));
+  assert.ok(C.advance(saved, meta));
+  assert.ok(C.advance(state, meta));
+  assert.deepEqual(saved.animals, state.animals);
+});
+
+test('boars root at night and wildlife near a pond heads to the bank to drink', () => {
+  const state = C.create(711), meta = C.emptyMeta();
+  const boar = state.animals.find(animal => animal.kind === 'boar');
+  state.animals = [boar];
+  boar.pos = boar.from = boar.origin = C.home + 2;
+  for (let x = 1; x <= 4; x++) state.tiles[C.home + x].type = x === 4 ? 'pond' : 'grass';
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(boar.behavior, 'resting');
+  state.tick = 16;
+  assert.ok(C.advance(state, meta));
+  assert.equal(boar.behavior, 'drinking');
+  assert.equal(boar.waterSource, C.home + 4);
+  state.tick = 36;
+  assert.ok(C.advance(state, meta));
+  assert.equal(boar.behavior, 'rooting');
+  assert.equal(boar.waterSource, undefined);
 });
 
 test('quarrying supplies stone walls without using wood', () => {
@@ -938,7 +998,7 @@ test('a roofed shelf preserves food and a reachable hospital bed improves care',
 
 test('the new valley areas migrate once and have reachable work sites', () => {
   const s = C.create(711);
-  const sites = C.mapSites(s).slice(C.landmarks.length);
+  const sites = C.mapSites(s).slice(C.landmarks.length, C.landmarks.length + 3);
   assert.deepEqual(sites.map(site => site.id), ['grove', 'mill', 'spring']);
   for (const site of sites) {
     assert.ok(C.setOrder(s, site.pos, { grove: 'wood', mill: 'millSalvage', spring: 'springGather' }[site.id]));
@@ -971,7 +1031,7 @@ test('a copper stove heats only an enclosed room even with mixed wall materials'
 
 test('upgrading an existing valley preserves building orders and seeds wildlife only once', () => {
   const state = C.create(711);
-  const pos = state.tiles.findIndex(tile => tile.type === 'copperVein');
+  const pos = C.accessibleDeposits(state).copperVein[0];
   state.tiles[pos].type = 'grass';
   assert.ok(C.setOrder(state, pos, 'floor'));
   delete state.animals;
@@ -1016,6 +1076,7 @@ test('the enlarged grid migrates old structures, colonist paths and in-flight jo
   state.trails = { locations: [{ id: 'landing', pos: 126 }], completed: [],
     active: { site: 'landing', guide: 1, stage: 'walking', path: [old(C.home - 1), old(C.home - 2)] } };
   state.tiles = middle;
+  delete state.animals;
   delete state.stock.stone;
   C.expandSave(state);
   assert.equal(state.tiles[target].type, 'wall');
@@ -1030,4 +1091,40 @@ test('the enlarged grid migrates old structures, colonist paths and in-flight jo
   const saved = JSON.stringify(state);
   C.expandSave(state);
   assert.equal(JSON.stringify(state), saved);
+});
+
+test('existing 34 by 25 saves retain the exact core, animal pens and active orders', () => {
+  const state = C.create(711);
+  const pos = C.home - C.W;
+  Object.assign(state.tiles[pos], { order: 'wall', delivered: 2, buildWork: 1 });
+  state.piles.push({ pos: C.home, key: 'stone', amount: 4 });
+  const pen = C.home + C.W + 2;
+  state.tiles[pen].type = 'pen';
+  const goat = state.animals.find(animal => animal.kind === 'goat');
+  goat.pos = goat.from = goat.pen = pen;
+  const legacyIndex = pos => Math.floor(pos / C.W) * 34 + pos % C.W;
+  const core = Array.from({ length: 25 }, (_, row) => state.tiles.slice(row * C.W, row * C.W + 34)).flat();
+  const originalCore = JSON.parse(JSON.stringify(core));
+  state.tiles = core;
+  state.animals = [goat];
+  for (const animal of state.animals) {
+    for (const key of ['pos', 'from', 'origin', 'pen']) animal[key] = legacyIndex(animal[key]);
+  }
+  for (const person of state.colonists) {
+    person.pos = legacyIndex(person.pos); person.from = legacyIndex(person.from);
+  }
+  state.piles[0].pos = legacyIndex(C.home);
+  for (const site of state.trails.locations) site.pos = legacyIndex(site.pos);
+  for (const id of Object.keys(state.valleyAreas)) state.valleyAreas[id] = legacyIndex(state.valleyAreas[id]);
+  delete state.frontierSites;
+  delete state.frontierWildlife;
+  C.expandSave(state);
+  assert.deepEqual(Array.from({ length: 25 }, (_, row) => state.tiles.slice(row * C.W, row * C.W + 34)).flat(), originalCore);
+  assert.equal(state.tiles[pos].buildWork, 1);
+  assert.equal(goat.pen, pen);
+  assert.equal(state.piles[0].pos, C.home);
+  assert.ok(state.frontierSites.highpass);
+  const upgraded = JSON.stringify(state);
+  C.expandSave(state);
+  assert.equal(JSON.stringify(state), upgraded);
 });
