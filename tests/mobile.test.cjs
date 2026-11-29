@@ -808,8 +808,11 @@ test('the map directory jumps to the pond and queues a fishing job by touch', as
   assert.equal((await snapshot(page)).state.tiles[site].order, 'fish');
 });
 
-test('the material inventory opens the wildlife directory and marks a hunt and an ore vein', async t => {
-  const page = await mobile(t);
+test('the material inventory opens the wildlife directory and marks a hunt, an ore vein and ordinary stone', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const rock = C.home - C.W;
+  state.tiles[rock].type = 'rock';
+  const page = await mobile(t, { state, meta });
   await tap(page, /Открыть запасы материалов/);
   await page.getByRole('heading', { name: 'Запасы материалов' }).waitFor();
   await page.getByText('Железная руда', { exact: true }).waitFor();
@@ -823,6 +826,12 @@ test('the material inventory opens the wildlife directory and marks a hunt and a
   await page.getByRole('heading', { name: 'Медная жила' }).waitFor();
   await tap(page, 'Добыть медную руду');
   assert.ok((await snapshot(page)).state.tiles.some(tile => tile.order === 'mineCopper'));
+  await tap(page, /Открыть запасы материалов/);
+  await tap(page, 'Живность и рудники');
+  await tap(page, /^Каменные залежи/);
+  await page.getByRole('heading', { name: 'Камень', exact: true }).waitFor();
+  await tap(page, 'Добыть камень');
+  assert.equal((await snapshot(page)).state.tiles[rock].order, 'mineRock');
 });
 
 test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {

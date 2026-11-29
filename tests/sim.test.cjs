@@ -997,6 +997,26 @@ test('quarrying supplies stone walls without using wood', () => {
   assert.ok(s.stock.wood >= wood);
 });
 
+test('ordinary rocks and slate cliffs from existing maps can be mined for stone and cleared', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const rock = C.home - C.W, cliff = C.home + 1;
+  state.tiles[rock] = { type: 'rock', variant: 0 };
+  state.tiles[cliff] = { type: 'rock', biome: 'slate', variant: 0 };
+  const saved = JSON.parse(JSON.stringify(state));
+  C.expandSave(saved);
+  for (const pos of [rock, cliff]) {
+    assert.equal(C.findPath(saved, C.home, pos), null);
+    assert.ok(C.accessibleDeposits(saved).boulder.includes(pos));
+  }
+  assert.ok(C.setOrder(saved, rock, 'mineRock'));
+  assert.equal(C.queuePlacement(saved, [cliff], 'mineArea'), 1);
+  saved.pause = false;
+  until(saved, meta, live => live.tiles[rock].type === 'grass' && live.tiles[cliff].type === 'grass');
+  assert.equal(saved.stock.stone, 6);
+  assert.deepEqual(C.findPath(saved, C.home, rock), [rock]);
+  assert.deepEqual(C.findPath(saved, C.home, cliff), [cliff]);
+});
+
 test('batch mining supplies automatic smelting for iron and copper blueprints', () => {
   const meta = C.emptyMeta(), state = C.create(711);
   const furnace = C.home - C.W, copper = C.home - C.W + 1, iron = C.home - 2 * C.W;
