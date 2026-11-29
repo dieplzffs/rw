@@ -1306,6 +1306,36 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
   assert.ok(matches(pixels.planJoin, [178, 229, 205]), JSON.stringify(pixels.planJoin));
 });
 
+test('walk and work sprites mirror to the left in both graphics modes', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const C = Colony.forMap(), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1 });
+    const [person] = state.colonists;
+    state.colonists = [person];
+    state.animals = [];
+    person.pos = C.home - 3 * C.W;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 148;
+    const view = { x: 60 - (person.pos % C.W) * A.T, y: 55 - Math.floor(person.pos / C.W) * A.T, scale: 1, min: .01 };
+    const g = canvas.getContext('2d'), scale = g.scale.bind(g), mirrors = [];
+    g.scale = (x, y) => { if (x === -1) mirrors.push(g.getTransform().e); scale(x, y); };
+    const paint = (from, task, mode) => {
+      mirrors.length = 0;
+      person.from = from;
+      person.task = task;
+      A.render(canvas, state, view, 180, 1, null, null, null, [], [], [], false, mode);
+      return [...mirrors];
+    };
+    return ['pixel', 'ink'].map(mode => ({
+      left: paint(person.pos + 1, null, mode),
+      right: paint(person.pos - 1, null, mode),
+      chop: paint(person.pos, { job: 'wood', pos: person.pos - 1, path: [] }, mode)
+    }));
+  });
+  for (const mode of result) assert.deepEqual(mode, { left: [72], right: [], chop: [72, 69] });
+});
+
 test('graphics swaps the live world and portraits without resetting the colony', async t => {
   const state = C.create(711);
   const page = await mobile(t, { state, meta: C.emptyMeta() });

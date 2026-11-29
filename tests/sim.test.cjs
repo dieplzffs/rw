@@ -89,6 +89,25 @@ test('hierarchical routes stay contiguous when crossing or blocking a cluster en
   check(40);
 });
 
+test('a settler faces a tree on the left, then turns with movement and keeps the last direction when still', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [worker, ...others] = state.colonists, tree = C.home - 1;
+  for (const person of others) person.dead = true;
+  state.tiles[tree].type = 'tree';
+  worker.pos = worker.from = C.home;
+  worker.task = { job: 'wood', pos: tree, path: [], work: 0 };
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(worker.facing, -1);
+  assert.ok(C.setDraft(state, worker.id, true));
+  assert.ok(C.orderMove(state, worker.id, C.home + 1));
+  assert.ok(C.advance(state, meta));
+  assert.equal(worker.pos, C.home + 1);
+  assert.equal(worker.facing, 1);
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.settlerFacing(worker), 1);
+});
+
 test('an ordinary opening tree takes about nine seconds of active work on a new map', () => {
   const meta = C.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
   const { W } = Sim.forMap(state.mapVersion);
