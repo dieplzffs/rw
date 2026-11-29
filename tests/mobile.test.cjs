@@ -549,6 +549,28 @@ test('a cold snap shows a temporary warning and marks the journal unread', async
   assert.equal(await page.locator('#journal-badge').isVisible(), false);
 });
 
+test('a generated trade keeps its quoted price and supplies across a reload', async t => {
+  const meta = C.emptyMeta(), state = C.create(1, meta);
+  state.tick = state.incidents.next - 1;
+  state.stock.food = 20;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(state.event, 'merchant');
+  const offer = state.incidents.active;
+  const quote = C.describeIncident(state).options[0];
+  const page = await mobile(t, { state, meta });
+  const button = page.getByRole('button', { name: new RegExp('^' + quote.name) });
+  assert.match(await button.innerText(), new RegExp(quote.detail));
+  await page.reload();
+  assert.match(await button.innerText(), new RegExp(quote.detail));
+  await button.tap();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.event, null);
+  assert.equal(saved.incidents.active, undefined);
+  assert.equal(saved.stock.wood, state.stock.wood - offer.wood);
+  for (const [key, amount] of Object.entries(offer.stock)) assert.equal(saved.stock[key], state.stock[key] + amount);
+});
+
 test('a story choice updates character relationships and the journal', async t => {
   const meta = C.emptyMeta();
   const state = C.create(711, meta);
@@ -835,6 +857,7 @@ test('an old thaw save opens on day 15 and can continue past it', async t => {
   state.tick = 14 * C.DAY;
   state.weather = 'cold';
   state.result = { ending: 'thaw', won: true, survived: 14, embers: 8 };
+  delete state.incidents;
   state.stock.food = 60;
   state.speed = 3;
   meta.embers = 8;

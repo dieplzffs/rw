@@ -638,16 +638,75 @@ test('saved meals become capped item stacks, get hauled without mixing and are c
   assert.equal(person.hunger, 14);
 });
 
-test('traveler joins once, flood spends supplies and illness can be treated', () => {
+test('incident intervals, types and offers vary by seed and a reload keeps the next roll', () => {
+  const dates = new Set(), kinds = new Set(), trades = new Set();
+  for (const seed of [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 42]) {
+    const meta = C.emptyMeta(), s = C.create(seed, meta);
+    const due = s.incidents.next;
+    dates.add(due);
+    s.tick = due - 2;
+    s.pause = false;
+    s.stock.food = 20;
+    assert.ok(C.advance(s, meta));
+    assert.equal(s.event, null);
+    const restored = JSON.parse(JSON.stringify(s));
+    C.expandSave(restored);
+    assert.ok(C.advance(s, meta));
+    assert.ok(C.advance(restored, C.emptyMeta()));
+    assert.equal(s.tick, due);
+    assert.equal(restored.event, s.event);
+    assert.deepEqual(restored.incidents, s.incidents);
+    assert.deepEqual(restored.story, s.story);
+    assert.ok(s.incidents.next - due >= C.DAY && s.incidents.next - due <= C.DAY * 3);
+    kinds.add(s.incidents.last);
+    if (s.event === 'merchant') trades.add(JSON.stringify(s.incidents.active.stock));
+    if (s.event === 'traveler') {
+      const id = s.incidents.active.visitor;
+      assert.ok(C.chooseEvent(s, 0));
+      assert.equal(s.incidents.visitorSeen, true);
+      assert.equal(s.colonists.filter(c => c.id === id).length, 1);
+      assert.equal(C.chooseEvent(s, 0), false);
+    }
+  }
+  assert.ok(dates.size >= 10);
+  assert.ok(kinds.size >= 5);
+  assert.ok(trades.size >= 3);
+});
+
+test('the same incident roll reacts to rain and cold exposure', () => {
+  const meta = C.emptyMeta(), s = C.create(19, meta);
+  s.tick = s.incidents.next - 1;
+  s.pause = false;
+  s.stock.food = 20;
+  const rainy = JSON.parse(JSON.stringify(s)), cold = JSON.parse(JSON.stringify(s));
+  rainy.weather = 'rain'; cold.weather = 'cold';
+  assert.ok(C.advance(s, meta));
+  assert.ok(C.advance(rainy, meta));
+  assert.ok(C.advance(cold, meta));
+  assert.equal(s.event, 'story');
+  assert.equal(rainy.event, 'flood');
+  const { target, wood } = rainy.incidents.active;
+  assert.equal(rainy.tiles[target].type, 'bridge');
+  assert.equal(C.describeIncident(rainy).options[0].detail, wood + ' древесины');
+  assert.ok(C.chooseEvent(rainy, 1));
+  assert.equal(rainy.tiles[target].type, 'wreck');
+  assert.equal(cold.event, null);
+  assert.equal(cold.colonists.filter(c => c.ailment === 'frost' && c.sick > 0).length, 1);
+});
+
+test('an old save gains an incident schedule while keeping its pending trade terms', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
-  const seen = new Set();
-  play(s, meta, s => {
-    if (s.event) seen.add(s.event);
-    for (const event of s.log) if (event.text.includes('лекарство')) seen.add('treated');
-  });
-  assert.equal(s.colonists.filter(c => c.id === 3).length, 1);
-  assert.ok(['traveler', 'treated', 'flood'].every(event => seen.has(event)));
-  assert.ok(seen.has('cache') || seen.has('merchant'));
+  s.tick = 331;
+  s.event = 'merchant';
+  delete s.incidents;
+  const rng = s.rng, wood = s.stock.wood, meds = s.stock.meds;
+  C.expandSave(s);
+  assert.equal(s.rng, rng);
+  assert.ok(s.incidents.next > s.tick);
+  assert.equal(C.describeIncident(s).options[0].name, 'Отдать 10 древесины');
+  assert.ok(C.chooseEvent(s, 0));
+  assert.equal(s.stock.wood, wood - 10);
+  assert.equal(s.stock.meds, meds + 2);
 });
 
 test('starvation causes a loss and legacy unlocks change later runs', () => {
@@ -688,7 +747,7 @@ test('preparing shelter and food works across varied terrain', () => {
       assert.ok(C.living(colony).every(c => !['water', 'tree', 'rock'].includes(colony.tiles[c.pos].type)));
     });
     assert.equal(s.result, null, 'seed ' + seed);
-    assert.equal(C.living(s).length, 4);
+    assert.equal(C.living(s).length, s.colonists.length);
     assert.equal(C.day(s), 15);
     assert.equal(s.weather, 'clear');
     assert.equal(meta.runs, 0);
@@ -735,6 +794,7 @@ test('an old thaw victory resumes the saved colony and keeps its reward credit o
   old.tick = 14 * C.DAY;
   old.weather = 'cold';
   old.result = { ending: 'thaw', won: true, survived: 14, embers: 8 };
+  delete old.incidents;
   meta.embers = 8;
   const saved = Sim.unpackState(Sim.packState(old));
   C.expandSave(saved);
@@ -756,7 +816,7 @@ test('an old thaw victory resumes the saved colony and keeps its reward credit o
 
 test('a personal story survives reload and changes trust, mood and supplies once', () => {
   const meta = C.emptyMeta(), old = C.create(711, meta);
-  old.tick = C.DAY * 4 - 1;
+  old.tick = old.incidents.next - 1;
   old.pause = false;
   delete old.bonds;
   assert.ok(C.advance(old, meta));
@@ -783,9 +843,9 @@ test('a personal story survives reload and changes trust, mood and supplies once
 
 test('a quarrel lets a hungry colony keep its food at the cost of trust', () => {
   const meta = C.emptyMeta(), s = C.create(19, meta);
-  s.tick = C.DAY * 8 - 1;
+  s.tick = s.incidents.next - 1;
   s.pause = false;
-  s.stock.food = 12;
+  s.stock.food = 9;
   assert.ok(C.advance(s, meta));
   assert.ok(s.colonists.every(c => c.mood >= 60));
   assert.equal(s.story.kind, 'quarrel');
@@ -819,7 +879,8 @@ function until(s, meta, check, limit = 120) {
   for (let i = 0; i < limit && !check(s); i++) {
     if (s.offers.length) C.pick(s, s.offers[0].cards[0]);
     else if (!s.event) assert.ok(C.advance(s, meta));
-    else throw new Error('Unexpected event: ' + s.event);
+    else if (s.event === 'journey') throw new Error('Unexpected journey decision');
+    else assert.ok(C.chooseEvent(s, 1));
   }
   assert.ok(check(s));
 }
@@ -940,6 +1001,8 @@ test('the signal tower requires a lens and rescue is optional after the first wi
   s.pause = false;
   until(s, meta, current => C.signalStatus(current).arrived);
   assert.equal(s.result, null);
+  assert.equal(s.event, null);
+  assert.ok(s.incidents.next > s.signal.due);
   assert.equal(meta.runs, 0);
   assert.ok(C.advance(s, meta));
   assert.ok(C.evacuate(s, meta));
@@ -984,10 +1047,9 @@ test('a hut from an older save can still be damaged and repaired', () => {
   meta.unlocked.push('severe');
   const s = C.create(711, meta, { mode: 'severe' });
   s.tiles[C.home - C.W - 1].type = 'hut';
-  s.tick = 6 * C.DAY - 1;
+  s.tick = 6 * C.DAY;
   s.pause = false;
-  assert.ok(C.advance(s, meta));
-  assert.equal(s.event, 'gale');
+  s.event = 'gale';
   assert.ok(C.chooseEvent(s, 1));
   assert.equal(C.shelters(s), 1);
   const suggestion = C.campSuggestion(s);
