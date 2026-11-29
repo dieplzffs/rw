@@ -994,6 +994,8 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   const done = (await snapshot(page)).state;
   assert.equal(done.tiles[pos].type, 'kitchen');
   assert.equal(done.tiles[wing].type, 'kitchenPart');
+  assert.equal(C.mealCount(done), 1);
+  assert.ok(done.piles.some(pile => pile.key === 'meal' && pile.amount === 1));
   assert.equal(done.stock.wood, state.stock.wood - C.builds.kitchen.cost);
   assert.equal(done.colonists.find(person => person.id === builder.id).skills.cook.xp, 2);
 });
@@ -1033,7 +1035,7 @@ test('a double portion draws a readable perk callout on the mobile map', async t
   await tap(page, 'Запустить время');
   await page.waitForFunction(() => window.drawnLabels.has('Две миски!'));
   await tap(page, 'Пауза');
-  assert.equal((await snapshot(page)).state.meals, 2);
+  assert.equal(C.mealCount((await snapshot(page)).state), 2);
 });
 
 test('a rabbit hunt draws the combat windup and strike with a short fall', async t => {

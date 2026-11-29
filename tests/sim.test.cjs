@@ -392,7 +392,7 @@ test('axe perks produce distinct work events and resolve their impact exactly on
   }
 });
 
-test('a trained cook gets two meals from one ingredient and the prepared food survives a reload', () => {
+test('a trained cook leaves two physical meals and a diner can carry one to the kitchen across a reload', () => {
   const state = C.create(711), cook = state.colonists[0];
   const pos = C.home - C.W;
   state.tiles[pos].type = 'kitchen';
@@ -403,19 +403,66 @@ test('a trained cook gets two meals from one ingredient and the prepared food su
   state.pause = false;
   state.rng = 2000;
   assert.ok(C.advance(state, C.emptyMeta()));
-  assert.equal(state.meals, 2);
+  assert.equal(C.mealCount(state), 2);
+  assert.deepEqual(state.piles.find(item => item.key === 'meal'), { pos: C.home, key: 'meal', amount: 2 });
   assert.equal(state.stock.food, 15);
   assert.equal(cook.skills.cook.xp, 2);
   assert.ok(C.takeEffects(state).some(event => event.kind === 'twoBowls'));
 
-  const saved = JSON.parse(JSON.stringify(state));
+  state.tick = 15;
+  cook.hunger = 42;
+  cook.pos = cook.from = C.home - 3;
+  assert.ok(C.advance(state, C.emptyMeta()));
+  assert.equal(cook.task.job, 'eat');
+  assert.equal(cook.task.source, C.home);
+  assert.equal(cook.hunger, 42);
+  until(state, C.emptyMeta(), () => cook.carry?.key === 'meal', 10);
+  assert.equal(C.mealCount(state), 2);
+  const saved = structuredClone(state);
   C.expandSave(saved);
-  saved.tick = 15;
-  saved.colonists[0].hunger = 42;
+  until(saved, C.emptyMeta(), s => s.colonists[0].task?.eating, 10);
+  assert.equal(saved.colonists[0].hunger, 42);
+  assert.equal(C.distance(saved.colonists[0].pos, pos), 1);
   assert.ok(C.advance(saved, C.emptyMeta()));
-  assert.equal(saved.meals, 1);
+  assert.equal(C.mealCount(saved), 1);
   assert.equal(saved.stock.food, 15);
   assert.equal(saved.colonists[0].hunger, 14);
+});
+
+test('saved meals become capped item stacks, get hauled without mixing and are collected one at a time', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [person, helper, last] = state.colonists;
+  const kitchen = C.home - C.W, shelf = C.home + C.W + 1, reserve = shelf + 1;
+  for (const pos of [kitchen, shelf, reserve]) state.tiles[pos].type = 'grass';
+  state.tiles[kitchen].type = 'kitchen';
+  assert.equal(C.queuePlacement(state, [shelf, reserve], 'stockpile'), 2);
+  state.stacks.push({ pos: shelf, key: 'wood', amount: 1 });
+  state.meals = 12;
+  C.expandSave(state);
+  C.expandSave(state);
+  assert.equal(C.mealCount(state), 12);
+  assert.deepEqual(state.piles.filter(pile => pile.key === 'meal').map(pile => pile.amount), [10, 2]);
+  assert.equal(state.meals, undefined);
+  for (const job of Object.keys(C.workTypes)) if (job !== 'haul') C.setWorkPriority(state, person.id, job, 0);
+  helper.dead = last.dead = true;
+  state.pause = false;
+  const rawStock = state.stock.food;
+  until(state, meta, s => C.stackAt(s, reserve)?.amount === 10, 28);
+  assert.deepEqual(C.stackAt(state, shelf), { pos: shelf, key: 'wood', amount: 1 });
+  assert.deepEqual(C.stackAt(state, reserve), { pos: reserve, key: 'meal', amount: 10 });
+  assert.equal(C.mealCount(state), 12);
+
+  state.tick = 31;
+  state.piles = state.piles.filter(pile => pile.key !== 'meal');
+  person.task = null;
+  delete person.carry;
+  person.hunger = 42;
+  until(state, meta, () => person.task?.eating, 10);
+  assert.equal(C.stackAt(state, reserve).amount, 9);
+  assert.equal(person.carry?.key, 'meal');
+  assert.equal(state.stock.food, rawStock);
+  assert.ok(C.advance(state, meta));
+  assert.equal(person.hunger, 14);
 });
 
 test('traveler joins once, flood spends supplies and illness can be treated', () => {
