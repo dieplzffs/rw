@@ -806,12 +806,13 @@ test('the map overview leaves smooth fog beyond the playable tiles in snowy weat
     const { top, labels } = window.overview;
     const ratio = canvas.width / canvas.clientWidth;
     function spread(y) {
-      const { data } = g.getImageData(8 * ratio, Math.round(y * ratio), canvas.width - 16 * ratio, 1);
-      const overlaps = labels.filter(label => y >= Math.floor(label.y) && y <= Math.ceil(label.y + label.height));
+      const row = Math.round(y * ratio), left = 8 * ratio;
+      const { data } = g.getImageData(left, row, canvas.width - left * 2, 1);
+      const overlaps = labels.filter(label => row + 1 > label.y * ratio && row < (label.y + label.height) * ratio);
       return Math.max(...[0, 1, 2].map(channel => {
         const colors = data.filter((_, index) => {
-          const x = 8 + Math.floor(index / 4) / ratio;
-          return index % 4 === channel && !overlaps.some(label => x >= Math.floor(label.x) && x <= Math.ceil(label.x + label.width));
+          const x = left + Math.floor(index / 4);
+          return index % 4 === channel && !overlaps.some(label => x + 1 > label.x * ratio && x < (label.x + label.width) * ratio);
         });
         return Math.max(...colors) - Math.min(...colors);
       }));
