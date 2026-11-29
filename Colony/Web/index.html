@@ -44,6 +44,7 @@
     <div class="tip glass" id="map-tip" hidden></div>
     <output class="glass" id="draft-total" aria-live="off" hidden></output>
     <div class="hud-bottom">
+      <button class="arrival glass" id="arrival" hidden><i data-icon="camp"></i><span>Первый лагерь</span></button>
       <button class="notice glass" id="notice" hidden>
         <i data-icon="quill"></i><span id="headline"></span>
       </button>
@@ -56,6 +57,7 @@
       </div>
       <nav class="dock glass" aria-label="Разделы">
         <button data-tab="crew"><i data-icon="camp"></i><span>Лагерь</span></button>
+        <button data-tab="work"><i data-icon="work"></i><span>Работы</span></button>
         <button data-tab="build"><i data-icon="hammer"></i><span>Стройка</span></button>
         <button data-tab="trails"><i data-icon="compass"></i><span>Походы</span><b class="badge trail-badge" id="trail-badge" aria-hidden="true" hidden></b></button>
         <button data-tab="journal"><i data-icon="book"></i><span>Летопись</span><b class="badge" id="journal-badge" hidden></b></button>

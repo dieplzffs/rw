@@ -100,14 +100,82 @@ test('all skill interruptions offer three distinct choices even with a saturated
   play(s, meta, state => {
     if (!state.offers.length || state.offers[0].id === 3) return;
     offers++;
-    const { id, cards } = state.offers[0];
+    const { id, job, cards } = state.offers[0];
     const person = state.colonists.find(c => c.id === id);
     assert.equal(C.advance(s, meta), false);
     assert.equal(C.pick(s, 'unknown'), false);
     assert.equal(new Set(cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
+    assert.ok(cards.every(id => C.perks.find(p => p.id === id).job === job));
     assert.ok(cards.every(id => person.perks.includes(id)));
   });
   assert.ok(offers > 0);
+});
+
+test('a miner earns three mining perks even when construction and woodcutting are queued', () => {
+  const state = C.create(711), meta = C.emptyMeta(), miner = state.colonists[0];
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  miner.pos = C.home;
+  const wall = C.home - C.W, rock = C.home + 1, tree = C.home + C.W;
+  state.tiles[rock].type = 'ironVein';
+  state.tiles[tree].type = 'tree';
+  assert.ok(C.setOrder(state, wall, 'wall'));
+  assert.ok(C.setOrder(state, rock, 'mineIron'));
+  assert.ok(C.setOrder(state, tree, 'wood'));
+  assert.ok(C.setWorkPriority(state, miner.id, 'mine', 1));
+  assert.ok(C.setWorkPriority(state, miner.id, 'wood', 0));
+  assert.ok(C.setWorkPriority(state, miner.id, 'build', 3));
+  assert.equal(C.setWorkPriority(state, miner.id, 'inexistent', 1), false);
+  miner.skills.mine.xp = C.xpTarget(1) - 1;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(miner.task.job, 'mineIron');
+  while (!state.offers.length && state.tick < 16) assert.ok(C.advance(state, meta));
+  const offer = state.offers[0];
+  assert.equal(offer.job, 'mine');
+  assert.equal(offer.level, 2);
+  assert.ok(offer.cards.every(id => C.perks.find(p => p.id === id).job === 'mine'));
+  assert.deepEqual(miner.skills.build, { level: 1, xp: 0 });
+  assert.deepEqual(miner.skills.wood, { level: 1, xp: 0 });
+  assert.ok(C.pick(state, offer.cards[0]));
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  assert.equal(C.workPriority(restored.colonists[0], 'mine'), 1);
+  assert.equal(C.workPriority(restored.colonists[0], 'wood'), 0);
+  assert.equal(restored.tiles[tree].order, 'wood');
+  assert.equal(restored.stock.ironOre, 6);
+});
+
+test('disabling hauling finishes the load in hand and sends no new carrier', () => {
+  const state = C.create(711), worker = state.colonists[0], meta = C.emptyMeta();
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  worker.pos = C.home + 1;
+  worker.carry = { key: 'stone', amount: 5 };
+  worker.task = { job: 'deliver', pos: C.home, path: [C.home] };
+  state.piles.push({ pos: C.home + 1, key: 'stone', amount: 4 });
+  assert.ok(C.setWorkPriority(state, worker.id, 'haul', 0));
+  state.pause = false;
+  until(state, meta, () => !worker.carry, 8);
+  assert.equal(state.stock.stone, 5);
+  assert.equal(worker.skills.haul.xp, 2);
+  assert.ok(C.advance(state, meta));
+  assert.equal(state.piles[0].amount, 4);
+  assert.notEqual(worker.task?.job, 'haul');
+});
+
+test('older settlers keep past skill choices and get independent entries for new branches', () => {
+  const state = C.create(711), person = state.colonists[0];
+  delete person.skills.mine;
+  delete person.skills.haul;
+  person.skills.build = { level: 4, xp: 6 };
+  person.perks.push('frugal', 'bright');
+  state.offers.push({ id: person.id, job: 'wood', level: 2, cards: ['grain', 'vigor', 'heart'] });
+  C.expandSave(state);
+  assert.equal(C.workPriority(person, 'mine'), 2);
+  assert.deepEqual(person.skills.mine, { level: 1, xp: 0 });
+  assert.deepEqual(person.skills.haul, { level: 1, xp: 0 });
+  assert.deepEqual(person.skills.build, { level: 4, xp: 6 });
+  assert.ok(C.pick(state, 'heart'));
+  assert.deepEqual(person.perks, ['frugal', 'bright', 'heart']);
 });
 
 test('axe perks produce distinct work events and resolve their impact exactly once', () => {
@@ -192,7 +260,7 @@ test('starvation causes a loss and legacy unlocks change later runs', () => {
   for (let i = 0; i < 26; i++) C.finish(C.create(i, meta), meta);
   C.unlocks.forEach(u => assert.equal(C.unlock(meta, u.id), true));
   const wagon = C.create(9, meta, { scenario: 'wagon', profession: 'medic' });
-  assert.deepEqual(wagon.stock, { wood: 28, food: 10, meds: 4, stone: 0, copperOre: 0, ironOre: 0, copper: 0, iron: 0 });
+  assert.deepEqual(wagon.stock, { wood: 28, food: 10, meds: 4, stone: 0, copperOre: 0, ironOre: 0, copper: 0, iron: 0, blocks: 0 });
   assert.ok(wagon.colonists.some(c => c.job === 'heal'));
   assert.ok(wagon.unlocked.includes('stash'));
   const orchard = C.create(9, meta, { scenario: 'orchard', profession: 'scout' });
@@ -220,7 +288,7 @@ test('preparing shelter and food works across varied terrain', () => {
 });
 
 test('a live, unprepared expedition can lose to the final cold spell', () => {
-  const meta = C.emptyMeta(), s = C.create(11, meta);
+  const meta = C.emptyMeta(), s = C.create(1, meta, { scenario: 'pioneers' });
   play(s, meta, current => {
     if (current.event && current.event !== 'traveler') C.chooseEvent(current, 1);
   });
@@ -591,6 +659,41 @@ test('bedroom plans clear trees and finish across narrow or forested terrain', (
   }
 });
 
+test('the empty landing reaches its first night with shelter and sown fields', () => {
+  for (const seed of [711, 13, 35, 72]) {
+    const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
+    assert.equal(C.shelters(s), 0);
+    assert.equal(C.landingPlan(s).done, 1);
+    assert.equal(C.queueStarter(s, 'hut').length, 2);
+    assert.equal(C.queueStarter(s, 'field').length, 2);
+    assert.equal(C.queueStarter(s, 'hut').length, 0);
+    assert.equal(C.queueStarter(s, 'field').length, 0);
+    assert.equal(s.stock.wood, 32);
+    s.pause = false;
+    until(s, meta, () => C.landingPlan(s).done === 3, 36);
+    const fields = s.tiles.filter(tile => tile.type === 'field');
+    const firstHarvest = Math.min(...fields.map(tile => tile.ready));
+    until(s, meta, () => fields.some(tile => tile.ready > firstHarvest + 10), 55);
+  }
+});
+
+test('storage and hospital templates reuse the room construction queue', () => {
+  for (const [kind, type] of [['storeRoom', 'shelf'], ['medicalRoom', 'hospitalBed']]) {
+    const meta = C.emptyMeta(), s = C.create(711, meta);
+    s.stock.wood = 85;
+    const anchor = C.nearbyRoom(s, kind);
+    const plan = C.roomPlan(anchor, s, kind);
+    assert.equal(plan.length, 16);
+    assert.equal(plan.reduce((sum, cell) => sum + C.project(cell.type).cost, 0), C.roomCost(kind));
+    assert.ok(C.queueRoom(s, anchor, kind));
+    s.pause = false;
+    until(s, meta, () => plan.every(({pos}) => !s.tiles[pos].order), 88);
+    const furnishing = C.indoorFurniture(s, type);
+    assert.equal(furnishing.length, 2);
+    assert.ok(furnishing.every(pos => s.tiles[pos].floor));
+  }
+});
+
 test('dismantling an ordinary wall opens the room and removes its beds from shelter capacity', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const anchor = C.nearbyRoom(s);
@@ -700,7 +803,7 @@ test('wildlife can be hunted after a reload and a tamed goat produces milk', () 
   const hunted = resumed.animals[rabbit.id], tamed = resumed.animals[goat.id];
   until(resumed, meta, () => hunted.returnAt && tamed.pen === pen);
   assert.equal(C.activeAnimals(resumed).includes(hunted), false);
-  assert.ok(resumed.log.some(entry => entry.text.includes('возвращается с охоты')));
+  assert.ok(resumed.log.some(entry => entry.text.includes('заканчивает охоту')));
   const milkAt = tamed.milkAt;
   until(resumed, meta, () => tamed.milkAt > milkAt);
   assert.ok(C.setOrder(resumed, pen, 'dismantle'));
@@ -709,6 +812,124 @@ test('wildlife can be hunted after a reload and a tamed goat produces milk', () 
     if (resumed.event === 'traveler') assert.ok(C.chooseEvent(resumed, 1));
     return C.activeAnimals(resumed).includes(hunted);
   });
+});
+
+test('hunting a boar stages strikes and its loot becomes usable only after hauling', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const hunter = s.colonists[0], boar = s.animals.find(animal => animal.kind === 'boar');
+  s.colonists[1].dead = s.colonists[2].dead = true;
+  hunter.pos = C.home;
+  boar.pos = boar.from = boar.origin = C.home + 1;
+  const yard = C.home - C.W;
+  assert.equal(C.queuePlacement(s, [yard], 'stockpile'), 1);
+  assert.ok(C.orderAnimal(s, boar.id, 'hunt'));
+  hunter.task = { job: 'hunt', animal: boar.id, pos: boar.pos, path: [], work: 0 };
+  s.pause = false;
+  assert.ok(C.advance(s, meta));
+  assert.ok(C.takeEffects(s).some(event => event.kind === 'windup'));
+  until(s, meta, () => boar.returnAt !== undefined);
+  assert.equal(s.stock.food, 16);
+  assert.deepEqual(s.piles, [{ pos: boar.pos, key: 'food', amount: 16 }]);
+  assert.ok(C.takeEffects(s).some(event => event.kind === 'counter'));
+  assert.equal(hunter.ailment, 'bruise');
+  until(s, meta, () => hunter.carry?.amount === 8);
+  const resumed = JSON.parse(JSON.stringify(s));
+  C.expandSave(resumed);
+  const resumedHunter = resumed.colonists[0];
+  until(resumed, meta, () => !resumedHunter.carry);
+  assert.equal(resumedHunter.pos, yard);
+  assert.equal(resumed.stock.food, 24);
+  assert.equal(resumed.piles[0].amount, 8);
+});
+
+test('removing a storage zone reroutes a loaded worker to camp without losing the load', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const worker = s.colonists[0], yard = C.home - C.W;
+  const before = s.stock.stone;
+  s.colonists[1].dead = s.colonists[2].dead = true;
+  worker.pos = C.home;
+  assert.equal(C.queuePlacement(s, [yard], 'stockpile'), 1);
+  const quarry = C.home + 1;
+  s.tiles[quarry].type = 'boulder';
+  assert.ok(C.setOrder(s, quarry, 'mine'));
+  s.pause = false;
+  until(s, meta, () => worker.task?.job === 'deliver');
+  assert.equal(worker.carry.amount, 7);
+  assert.equal(s.stock.stone, before);
+  assert.equal(C.queuePlacement(s, [yard], 'removeStockpile'), 1);
+  until(s, meta, () => !worker.carry);
+  assert.equal(s.stock.stone, before + 7);
+  assert.equal(worker.pos, C.home);
+  assert.deepEqual(s.piles, []);
+});
+
+test('an injured hunter retreats and leaves the wounded boar without dropping loot', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const hunter = s.colonists[0], boar = s.animals.find(animal => animal.kind === 'boar');
+  s.colonists[1].dead = s.colonists[2].dead = true;
+  hunter.pos = C.home;
+  hunter.hp = 34;
+  boar.pos = boar.from = boar.origin = C.home + 1;
+  assert.ok(C.orderAnimal(s, boar.id, 'hunt'));
+  hunter.task = { job: 'hunt', animal: boar.id, pos: boar.pos, path: [], work: 0 };
+  s.pause = false;
+  until(s, meta, () => hunter.task?.job === 'retreat');
+  assert.ok(hunter.hp > 0 && hunter.hp <= 27);
+  assert.ok(boar.hp > 0 && boar.hp < C.species.boar.hp);
+  assert.equal(boar.order, undefined);
+  assert.deepEqual(s.piles, []);
+});
+
+test('the stonecutting bench supplies block walls and tiled floors automatically', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const bench = C.home - C.W, wall = C.home + 1, floor = C.home + C.W;
+  s.stock.stone = 2;
+  assert.ok(C.setOrder(s, bench, 'stonecutter'));
+  assert.ok(C.setOrder(s, wall, 'blockWall'));
+  assert.ok(C.setOrder(s, floor, 'tileFloor'));
+  s.pause = false;
+  until(s, meta, () => s.tiles[wall].type === 'blockWall' && s.tiles[floor].floorKind === 'tileFloor');
+  assert.equal(s.tiles[bench].type, 'stonecutter');
+  assert.equal(s.stock.stone, 0);
+  assert.equal(s.stock.blocks, 0);
+});
+
+test('a roofed shelf preserves food and a reachable hospital bed improves care', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const room = C.roomPlan(C.nearbyRoom(s), s);
+  const beds = room.filter(tile => tile.type === 'bed');
+  const hospital = beds[0].pos, shelf = beds[1].pos;
+  for (const {pos, type} of room) s.tiles[pos].type = type === 'floor' ? 'grass' : type;
+  s.tiles[hospital].type = 'hospitalBed';
+  s.tiles[shelf].type = 'shelf';
+  assert.equal(C.protectedFood(s), 38);
+  const patient = s.colonists[0];
+  patient.hp = 55; patient.sick = 75;
+  s.pause = false;
+  until(s, meta, () => s.stock.meds < 2, 42);
+  assert.equal(patient.pos, hospital);
+  assert.ok(patient.hp > 70);
+  s.tiles[room[1].pos].type = 'grass';
+  assert.equal(C.protectedFood(s), 30);
+  assert.deepEqual(C.indoorFurniture(s, 'hospitalBed'), []);
+});
+
+test('the new valley areas migrate once and have reachable work sites', () => {
+  const s = C.create(711);
+  const sites = C.mapSites(s).slice(C.landmarks.length);
+  assert.deepEqual(sites.map(site => site.id), ['grove', 'mill', 'spring']);
+  for (const site of sites) {
+    assert.ok(C.setOrder(s, site.pos, { grove: 'wood', mill: 'millSalvage', spring: 'springGather' }[site.id]));
+  }
+  const restored = JSON.parse(JSON.stringify(s));
+  C.expandSave(restored);
+  assert.deepEqual(restored, s);
+  const mill = sites.find(site => site.id === 'mill').pos;
+  const meta = C.emptyMeta();
+  restored.pause = false;
+  until(restored, meta, () => restored.tiles[mill].type === 'clearedMill', 92);
+  assert.equal(restored.stock.blocks, 2);
+  assert.equal(C.setOrder(restored, mill, 'millSalvage'), false);
 });
 
 test('a copper stove heats only an enclosed room even with mixed wall materials', () => {
@@ -736,7 +957,7 @@ test('upgrading an existing valley preserves building orders and seeds wildlife 
   C.expandSave(state);
   assert.equal(state.tiles[pos].order, 'floor');
   assert.equal(state.stock.copperOre, 0);
-  assert.deepEqual(new Set(state.animals.map(animal => animal.kind)), new Set(['rabbit', 'deer', 'goat']));
+  assert.deepEqual(new Set(state.animals.map(animal => animal.kind)), new Set(['rabbit', 'deer', 'goat', 'boar']));
   state.animals[0].returnAt = 90;
   const saved = JSON.stringify(state);
   C.expandSave(state);

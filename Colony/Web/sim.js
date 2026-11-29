@@ -4,6 +4,20 @@
   const oldW = 18, oldH = 15, west = 5, north = 5;
   const W = 34, H = 25, DAY = 48, LAST_DAY = 14;
   const jobs = { wood: 'Лесоруб', farm: 'Фермер', build: 'Плотник', heal: 'Лекарь', forage: 'Следопыт', cook: 'Повар' };
+  const workTypes = {
+    wood: { name: 'Рубка', detail: 'Деревья и расчистка перед стройкой', icon: 'wood' },
+    farm: { name: 'Земледелие', detail: 'Посев полей и сбор урожая', icon: 'food' },
+    mine: { name: 'Добыча', detail: 'Камень, медная и железная руда', icon: 'stone' },
+    build: { name: 'Строительство', detail: 'Постройка, ремонт и разборка', icon: 'hammer' },
+    haul: { name: 'Перенос', detail: 'Доставка припасов на склад', icon: 'stockpile' },
+    cook: { name: 'Готовка', detail: 'Горячие блюда на кухне', icon: 'food' },
+    heal: { name: 'Медицина', detail: 'Лечение и сбор лекарственных трав', icon: 'meds' },
+    forage: { name: 'Собирательство', detail: 'Ягоды, рыбалка, стоянки и дальние походы', icon: 'compass' },
+    hunt: { name: 'Охота', detail: 'Охота на отмеченных зверей', icon: 'hunt' },
+    tame: { name: 'Приручение', detail: 'Привести отмеченных коз в загон', icon: 'goat' },
+    craft: { name: 'Ремесло', detail: 'Плавка руды и обработка камня', icon: 'hammer' }
+  };
+  const workPriorities = { 1: 'Высокий', 2: 'Обычный', 3: 'Низкий', 0: 'Выключен' };
   const traits = {
     calm: ['Уравновешенная', 'Меньше тревожится в непогоду'],
     hardy: ['Выносливый', 'Дольше работает без отдыха'],
@@ -25,11 +39,16 @@
     ['cleave', 'Удар под корень', 'Эпическая', 'Первый удар по дереву с шансом 30% валит его сразу.', 'wood'],
     ['timberCache', 'Щедрый ствол', 'Редкая', 'При падении дерево с шансом 30% выбрасывает ещё 3 полена.', 'wood'],
     ['basket', 'Полная корзина', 'Обычная', 'Каждый сбор даёт на 2 еды больше.', 'farm'],
+    ['seedbed', 'Рядок за рядком', 'Обычная', 'Первая горсть семян засевает половину поля, и первый урожай созревает раньше.', 'farm'],
     ['double', 'Двойной урожай', 'Эпическая', '35% шанс удвоить урожай.', 'farm'],
     ['rowHarvest', 'Урожайная волна', 'Редкая', 'При сборе с шансом 30% захватывает одну соседнюю спелую грядку.', 'farm'],
+    ['faultLine', 'По жилке', 'Обычная', 'Первый удар киркой сразу выполняет треть работы по камню или руде.', 'mine'],
+    ['richSeam', 'Богатая жила', 'Редкая', 'В конце добычи с шансом 35% из породы выпадают ещё 3 куска.', 'mine'],
+    ['echoPick', 'Камнепад', 'Эпическая', 'При добыче с шансом 30% рушится и соседняя отмеченная залежь того же типа.', 'mine'],
     ['frugal', 'Без обрезков', 'Редкая', 'Плотник экономит 3 древесины при стройке.', 'build'],
     ['frame', 'Быстрый каркас', 'Обычная', 'Стройка идёт на 35% быстрее.', 'build'],
     ['brace', 'Каркас с размаха', 'Редкая', 'Первый удар молотком с шансом 25% сразу выполняет половину объёма работ.', 'build'],
+    ['salvageFrame', 'Вторая жизнь', 'Эпическая', 'Разборка сохраняет все вложенные материалы вместо половины.', 'build'],
     ['herbal', 'Крепкий настой', 'Редкая', 'Лечение восполняет ещё 16 здоровья.', 'heal'],
     ['healingEcho', 'На двоих', 'Эпическая', 'Лекарство с шансом 40% достаётся ещё одному больному поблизости и облегчает его симптомы.', 'heal'],
     ['panScrape', 'До последней крошки', 'Обычная', 'Готовка с шансом 20% сохраняет ингредиенты. Блюдо всё равно готово.', 'cook'],
@@ -40,16 +59,38 @@
     ['pack', 'Лёгкая кладь', 'Обычная', 'Походы требуют на одну порцию меньше.', 'forage'],
     ['trailmark', 'По знакомым тропам', 'Редкая', 'Путь за пределами долины на 20% короче.', 'forage'],
     ['trailfood', 'Дорожная заначка', 'Эпическая', 'Каждое успешное возвращение приносит ещё 4 порции.', 'forage'],
+    ['strongBack', 'Крепкие плечи', 'Обычная', 'За ходку поселенец поднимает 10 единиц груза вместо 8.', 'haul'],
+    ['cart', 'Волокуша', 'Редкая', 'Позволяет тянуть ещё 4 единицы припасов за ходку.', 'haul'],
+    ['handOff', 'Подхват по пути', 'Эпическая', 'С неполной ношей подбирает такой же груз с соседней клетки.', 'haul'],
+    ['patientLure', 'Тихие руки', 'Обычная', 'Приручение требует на 1 порцию меньше.', 'tame'],
+    ['familiarCall', 'Знакомый зов', 'Редкая', 'Приручение начинается с половины прогресса.', 'tame'],
+    ['milkWelcome', 'Первое молоко', 'Эпическая', 'Приручённая коза сразу даёт молоко в лагере.', 'tame'],
+    ['firstLunge', 'С наскока', 'Обычная', 'Первый удар по кабану наносит ещё 2 урона, а мелкая дичь быстрее сдаётся.', 'hunt'],
+    ['cleanStrike', 'Точный удар', 'Редкая', 'По кабану с шансом 25% проходит двойной урон.', 'hunt'],
+    ['fieldDress', 'Разделка на месте', 'Эпическая', 'Любая добыча приносит ещё 4 порции мяса.', 'hunt'],
+    ['hotKiln', 'Жар в горне', 'Обычная', 'Плавка с шансом 30% обходится без расхода древесины.', 'craft'],
+    ['wideChisel', 'Широкое зубило', 'Редкая', 'Резка камня с шансом 35% даёт два дополнительных блока.', 'craft'],
+    ['doubleCast', 'Двойная отливка', 'Эпическая', 'Плавка с шансом 30% даёт вдвое больше металла.', 'craft'],
     ['bright', 'На подъёме', 'Обычная', 'При настроении от 70 работа на 35% быстрее.'],
     ['steady', 'Ровное дыхание', 'Обычная', 'Работа утомляет на 30% меньше.'],
     ['vigor', 'Второе дыхание', 'Редкая', 'Отдых восстанавливает силы на 50% быстрее.'],
     ['heart', 'Сердце лагеря', 'Эпическая', 'Во время работы настроение растёт.'],
-    ['stash', 'Запас на чёрный день', 'Эпическая', 'Работа иногда приносит 1 лекарство.', null, 'stash'],
-    ['linings', 'Тёплая подкладка', 'Редкая', 'Уменьшает урон от ночного холода на 40%.', null, 'linings'],
+    ['stash', 'Запас на чёрный день', 'Эпическая', 'После сбора пищи, рыбалки или похода иногда находится 1 лекарство.', 'forage', 'stash'],
+    ['linings', 'Тёплая подкладка', 'Редкая', 'Уменьшает урон от ночного холода на 40%.', 'heal', 'linings'],
     ['practice', 'Мышечная память', 'Обычная', 'Каждый ранг прибавляет 4% скорости работы.'],
     ['breath', 'Свежие силы', 'Редкая', 'Восполняет запас сил и добавляет 3% к скорости отдыха за ранг.'],
     ['resolve', 'Дух долины', 'Эпическая', 'Восполняет 20 настроения и ускоряет его прирост за ранг.']
   ].map(([id, name, rarity, text, job, unlock]) => ({ id, name, rarity, text, job, unlock }));
+  const skillRanks = [
+    ['pace', 'Отточенный приём', 'Обычная', 'Каждый ранг ускоряет эту работу на 5%.'],
+    ['ease', 'Без лишних движений', 'Редкая', 'Каждый ранг снижает усталость от этой работы.'],
+    ['rhythm', 'Пойманный ритм', 'Эпическая', 'Каждый ранг повышает шанс выполнить два рабочих действия за такт.']
+  ];
+  for (const [job, { name }] of Object.entries(workTypes)) {
+    for (const [key, label, rarity, text] of skillRanks) {
+      perks.push({ id: job + '.' + key, name: label + ' · ' + name, rarity, text, job, repeatable: true });
+    }
+  }
   const unlocks = [
     { id: 'stash', name: 'Запас на чёрный день', type: 'Способность', cost: 2, text: 'Новый эпический перк появляется в предложениях.' },
     { id: 'wagon', name: 'Брошенный обоз', type: 'Старт', cost: 3, text: 'Северная переправа, больше дерева и лекарств, меньше еды.' },
@@ -62,6 +103,7 @@
   const builds = {
     hut: { name: 'Хижина', cost: 10, time: 9, text: '+2 места для сна' },
     plot: { name: 'Грядка', cost: 5, time: 6, text: 'Регулярный урожай' },
+    field: { name: 'Полевой посев', cost: 0, time: 3, text: 'Посев прямо на земле. Выращивает 4 порции за урожай' },
     pantry: { name: 'Амбар', cost: 12, time: 10, text: 'Защищает 16 порций и смягчает последствия разлива' },
     herbs: { name: 'Аптекарская грядка', cost: 8, time: 8, text: 'Пополняет запас лекарств' },
     infirmary: { name: 'Лазарет', cost: 14, time: 12, text: 'Более эффективное лечение' },
@@ -77,11 +119,29 @@
     smelter: { name: 'Плавильня', cost: 8, material: 'stone', time: 9, text: 'Перерабатывает руду и древесину в металл' },
     stove: { name: 'Медная жаровня', cost: 3, material: 'copper', time: 5, text: 'Греет спящих в закрытой комнате, если у лагеря есть топливо' },
     pen: { name: 'Козий загон', cost: 9, time: 8, text: 'Два места для приручённых коз. Они дают молоко' },
-    kitchen: { name: 'Походная кухня', cost: 6, time: 6, text: 'Поселенцы готовят горячие блюда из запасов еды' }
+    kitchen: { name: 'Походная кухня', cost: 6, time: 6, text: 'Поселенцы готовят горячие блюда из запасов еды' },
+    shelf: { name: 'Складская полка', cost: 4, time: 4, text: 'Защищает 8 порций от порчи в закрытой комнате' },
+    hospitalBed: { name: 'Больничная кровать', cost: 7, time: 7, text: 'Место лечения в закрытой комнате. Лекарства восстанавливают больше здоровья' },
+    lamp: { name: 'Медный светильник', cost: 1, material: 'copper', time: 3, text: 'Освещает участок после заката' },
+    stonecutter: { name: 'Камнерезный стол', cost: 8, time: 8, text: 'Превращает 2 камня в 3 блока для стройки' },
+    blockWall: { name: 'Стена из блоков', cost: 2, material: 'blocks', time: 4, text: 'Ровная кладка из тёсаного камня' },
+    tileFloor: { name: 'Плиточный пол', cost: 1, material: 'blocks', time: 2, text: 'Тёсаная плитка для комнат и проходов' }
   };
-  const walls = ['wall', 'stoneWall', 'ironWall'];
-  const floors = ['floor', 'stoneFloor'];
-  const modular = [...walls, 'door', ...floors, 'bed', 'table', 'stove'];
+  const walls = ['wall', 'stoneWall', 'ironWall', 'blockWall'];
+  const floors = ['floor', 'stoneFloor', 'tileFloor'];
+  const furniture = ['door', 'bed', 'table', 'stove', 'shelf', 'hospitalBed', 'lamp'];
+  const modular = [...walls, ...floors, ...furniture];
+  const crops = ['plot', 'field'];
+  const roomTemplates = {
+    room: { name: 'Спальня 4×4', furniture: ['bed', 'bed'], use: 'два места для сна',
+      text: 'Деревянные стены, дверь, настил и две кровати.' },
+    storeRoom: { name: 'Кладовая 4×4', furniture: ['shelf', 'shelf'], use: '16 порций под крышей',
+      text: 'Две складские полки в закрытой комнате защищают еду от порчи.' },
+    medicalRoom: { name: 'Лечебная 4×4', furniture: ['hospitalBed', 'hospitalBed'], use: 'два места для лечения',
+      text: 'Две больничные кровати с доступом для лекаря и пациентов.' }
+  };
+  const roomCost = kind => 11 * builds.wall.cost + builds.door.cost + 2 * builds.floor.cost +
+    roomTemplates[kind].furniture.reduce((sum, type) => sum + builds[type].cost, 0);
   const repairs = {
     repair: { name: 'Ремонт мостков', cost: 6, time: 8, from: 'wreck', to: 'bridge',
       restored: 'Мостки восстановлены. По переправе снова можно ходить.' },
@@ -95,16 +155,26 @@
   const materials = {
     wood: ['Древесина', 'древесины'], stone: ['Камень', 'камня'],
     copperOre: ['Медная руда', 'медной руды'], ironOre: ['Железная руда', 'железной руды'],
-    copper: ['Медь', 'меди'], iron: ['Железо', 'железа']
+    copper: ['Медь', 'меди'], iron: ['Железо', 'железа'], blocks: ['Каменные блоки', 'блоков']
   };
   const gathering = {
-    mine: { tile: 'boulder', name: 'Добыча камня', time: 7, skill: 'build', stock: 'stone', amount: 7, log: 'добывает 7 камня.' },
-    mineCopper: { tile: 'copperVein', name: 'Добыча меди', time: 7, skill: 'build', stock: 'copperOre', amount: 6, log: 'добывает 6 медной руды.' },
-    mineIron: { tile: 'ironVein', name: 'Добыча железа', time: 8, skill: 'build', stock: 'ironOre', amount: 6, log: 'добывает 6 железной руды.' },
-    fish: { tile: 'fishing', name: 'Рыбалка', time: 6, skill: 'farm', log: 'ловит рыбу. Запас пополнен на 8 порций.' },
+    mine: { tile: 'boulder', name: 'Добыча камня', time: 7, skill: 'mine', stock: 'stone', amount: 7 },
+    mineCopper: { tile: 'copperVein', name: 'Добыча меди', time: 7, skill: 'mine', stock: 'copperOre', amount: 6 },
+    mineIron: { tile: 'ironVein', name: 'Добыча железа', time: 8, skill: 'mine', stock: 'ironOre', amount: 6 },
+    fish: { tile: 'fishing', name: 'Рыбалка', time: 6, skill: 'forage', log: 'ловит рыбу. Запас пополнен на 8 порций.' },
     gather: { tile: 'wildHerbs', name: 'Сбор диких трав', time: 5, skill: 'heal', log: 'собирает травы на 2 лекарства.' },
-    salvage: { tile: 'ruins', name: 'Осмотр стоянки', time: 7, skill: 'forage', log: 'находит припасы на стоянке.' }
+    salvage: { tile: 'ruins', name: 'Осмотр стоянки', time: 7, skill: 'forage', log: 'находит припасы на стоянке.' },
+    millSalvage: { tile: 'oldMill', name: 'Осмотр мельницы', time: 7, skill: 'forage', log: 'разбирает старую мельницу на древесину, камень и блоки.' },
+    springGather: { tile: 'spring', name: 'Сбор у родника', time: 5, skill: 'forage', log: 'собирает кресс и лечебные травы у родника.' }
   };
+  function workType(job, project) {
+    if (job === 'build' && project === 'field') return 'farm';
+    if (Object.hasOwn(gathering, job)) return gathering[job].skill;
+    if (job === 'smelt' || job === 'cutStone') return 'craft';
+    if (job === 'herbs') return 'heal';
+    if (job === 'deliver') return 'haul';
+    return Object.hasOwn(workTypes, job) ? job : null;
+  }
   const oreJobs = Object.keys(gathering).filter(job => gathering[job].stock);
   const recipes = {
     copper: { ore: 'copperOre', name: 'Выплавить медь' },
@@ -113,8 +183,10 @@
   const species = {
     rabbit: { name: 'Заяц', food: 5, interval: 3, time: 4 },
     deer: { name: 'Олень', food: 13, interval: 4, time: 6 },
-    goat: { name: 'Дикая коза', food: 9, interval: 5, time: 5 }
+    goat: { name: 'Дикая коза', food: 9, interval: 5, time: 5 },
+    boar: { name: 'Кабан', food: 16, interval: 4, hp: 16, damage: 8 }
   };
+  const haulLabels = { wood: 'древесины', stone: 'камня', copperOre: 'медной руды', ironOre: 'железной руды', food: 'пищи' };
   const tameCost = 4, milkAmount = 5, milkInterval = 42;
   const mealMood = 4, mealHunger = 28;
   const landmarks = [
@@ -122,6 +194,14 @@
     { id: 'rocks', x: 29, y: 8, name: 'Каменная гряда', text: 'Валуны можно разобрать на камень для кладки.' },
     { id: 'ruin', x: 2, y: 14, name: 'Брошенная стоянка', text: 'За рекой, среди вереска, под обломками остались припасы.' },
     { id: 'pond', x: 26, y: 17, name: 'Тростниковый пруд', text: 'На берегу растут травы, у камышей клюёт рыба.' }
+  ];
+  const valleyAreas = [
+    { id: 'grove', x: 19, y: 2, type: 'tree', biome: 'birch', name: 'Берёзовая роща',
+      text: 'Под светлыми кронами берёзы отрастают быстрее.' },
+    { id: 'mill', x: 31, y: 13, type: 'oldMill', biome: 'amber', name: 'Старая мельница',
+      text: 'Под обломками колеса лежат древесина, камень и готовые блоки.' },
+    { id: 'spring', x: 19, y: 22, type: 'spring', biome: 'springbank', name: 'Тёплый родник',
+      text: 'На берегу снова отрастает кресс и трава для лекарств.' }
   ];
   const signalFuel = 8, signalDay = 9;
   const modes = {
@@ -142,7 +222,7 @@
     return seed <= 0xffffffff ? seed : null;
   }
   const weather = { clear: 'Ясно', rain: 'Дождь', cold: 'Похолодание', fog: 'Туман' };
-  const ailments = { fever: 'Лихорадка', frost: 'Обморожение' };
+  const ailments = { fever: 'Лихорадка', frost: 'Обморожение', bruise: 'Ушиб' };
   const focusLabels = { balanced: 'Баланс', wood: 'Древесина', farm: 'Пища', build: 'Стройка' };
   const rations = {
     full: { name: 'Полный паёк', text: 'Три трапезы в день, четыре в мороз.' },
@@ -168,6 +248,11 @@
     standard: { river: [2, 2, 3, 3, 3, 4, 4, 4, 3, 3, 2, 2, 3, 3, 2], crossing: 7 },
     wagon: { river: [3, 3, 4, 4, 5, 5, 4, 4, 3, 3, 3, 2, 2, 2, 3], crossing: 5 },
     orchard: { river: [1, 1, 2, 2, 3, 3, 3, 4, 3, 3, 4, 4, 4, 3, 3], crossing: 9 }
+  };
+  const pioneerKits = {
+    balanced: { name: 'Походные запасы', stock: { wood: 32, food: 20, meds: 2 } },
+    builder: { name: 'Плотницкий груз', stock: { wood: 42, food: 14, meds: 2 } },
+    provisions: { name: 'Провизия и лекарства', stock: { wood: 24, food: 26, meds: 4 } }
   };
   function random(s) {
     s.rng = (Math.imul(s.rng, 1664525) + 1013904223) >>> 0;
@@ -223,9 +308,17 @@
     set(31, 19, 'fishing', 'marsh');
     return tiles;
   }
-  const landmarkPosition = site => at(site.x, site.y);
+  const landmarkPosition = site => site.pos ?? at(site.x, site.y);
+  const mapSites = s => [...landmarks, ...valleyAreas.flatMap(area => {
+    const pos = s?.valleyAreas?.[area.id];
+    return pos === undefined ? [] : [{ ...area, pos }];
+  })];
   function expandSave(s) {
     s.meals ??= 0;
+    s.piles ??= [];
+    for (const c of s.colonists) {
+      for (const job of Object.keys(workTypes)) c.skills[job] ??= { level: 1, xp: 0 };
+    }
     if (s.tiles.length === oldW * oldH) {
       s.tiles = expandTerrain(s.seed, s.tiles);
       const convert = pos => original(pos % oldW, Math.floor(pos / oldW));
@@ -239,22 +332,37 @@
         }
       }
       for (const site of s.trails?.locations ?? []) site.pos = convert(site.pos);
+      for (const pile of s.piles) pile.pos = convert(pile.pos);
       const trip = s.trails?.active;
       if (trip?.path) trip.path = trip.path.map(convert);
       connectEasternTrail(s);
+      delete s.valleyAreas;
     }
     for (const key of Object.keys(materials)) s.stock[key] ??= 0;
     if (!s.animals) addValleyLife(s);
+    if (!s.animals.some(animal => animal.kind === 'boar')) {
+      const occupied = new Set([...s.animals.map(animal => animal.pos), ...s.colonists.map(c => c.pos),
+        ...(s.trails?.locations ?? []).map(site => site.pos)]);
+      const reachable = paths(s, home);
+      const start = at(20, 15);
+      const spots = s.tiles.flatMap((tile, pos) => reachable[pos] >= 0 && bareGround(tile) && !tile.floor &&
+        !tile.order && !tile.stockpile && !occupied.has(pos) && distance(pos, home) >= 5 ? [pos] : []);
+      const pos = spots.sort((a, b) => distance(a, start) - distance(b, start))[0];
+      if (pos !== undefined) s.animals.push({ id: Math.max(-1, ...s.animals.map(animal => animal.id)) + 1,
+        kind: 'boar', pos, from: pos, origin: pos });
+    }
+    if (!s.valleyAreas) addValleyAreas(s);
   }
   function create(seed, meta = emptyMeta(), options = {}) {
     const wantedMode = Object.hasOwn(modes, options.mode) ? options.mode : 'valley';
     const mode = modes[wantedMode].unlock && !meta.unlocked.includes(modes[wantedMode].unlock) ? 'valley' : wantedMode;
-    const scenario = Object.hasOwn(layouts, options.scenario) && meta.unlocked.includes(options.scenario) ? options.scenario : 'standard';
+    const scenario = options.scenario === 'pioneers' ? 'pioneers' :
+      Object.hasOwn(layouts, options.scenario) && meta.unlocked.includes(options.scenario) ? options.scenario : 'standard';
     const s = { version: 1, seed: seed >>> 0, rng: seed >>> 0, tick: 0, stock: { wood: 18, food: 16, meds: 2 },
       tiles: [], colonists: [], log: [], offers: [], bonds: {}, event: null, result: null,
       mode, scenario, profession: 'build', focus: 'balanced', rations: 'full', weather: 'clear', fuel: true, signal: null,
       pause: true, speed: 1, unlocked: [...meta.unlocked] };
-    const { river, crossing } = layouts[scenario];
+    const { river, crossing } = layouts[scenario === 'pioneers' ? 'standard' : scenario];
     for (let y = 0; y < oldH; y++) {
       for (let x = 0; x < oldW; x++) {
         const d = Math.hypot((x - 8.5) * .87, y - 7);
@@ -275,8 +383,14 @@
       if (s.tiles[at(x, y)].type === 'grass') s.tiles[at(x, y)].biome = 'meadow';
     }
     Object.assign(s.tiles[home], { type: 'fire' });
-    Object.assign(s.tiles[starterHut], { type: 'hut' });
-    Object.assign(s.tiles[starterPlot], { type: 'plot', ready: 16 });
+    if (scenario === 'pioneers') {
+      s.kit = Object.hasOwn(pioneerKits, options.kit) ? options.kit : 'balanced';
+      s.stock = { ...pioneerKits[s.kit].stock };
+    }
+    else {
+      Object.assign(s.tiles[starterHut], { type: 'hut' });
+      Object.assign(s.tiles[starterPlot], { type: 'plot', ready: 16 });
+    }
     if (scenario === 'wagon') {
       s.stock = { wood: 28, food: 10, meds: 4 };
     }
@@ -295,6 +409,7 @@
     expandSave(s);
     const arrivals = {
       standard: 'Трое путников разожгли огонь в долине.',
+      pioneers: 'Трое путников разбили лагерь на пустой поляне. До ночи нужно решить, где строить жильё и сеять.',
       wagon: 'Следы колёс привели путников к брошенному обозу у северной переправы.',
       orchard: 'У южной переправы путники нашли оставленные грядки и запас семян.'
     };
@@ -303,7 +418,7 @@
   }
   function colonist(id, pos) {
     const [name, job, trait, color, bio] = people[id];
-    const skills = Object.fromEntries(Object.keys(jobs).map(key => [key, { level: 1, xp: 0 }]));
+    const skills = Object.fromEntries(Object.keys(workTypes).map(key => [key, { level: 1, xp: 0 }]));
     return { id, name, job, trait, color, bio, pos, from: pos, hp: 100, mood: 78, energy: 96,
       hunger: 0, sick: 0, dead: false, task: null, skills, perks: [] };
   }
@@ -312,10 +427,10 @@
     s.log.length = Math.min(s.log.length, 84);
   }
   const effects = new WeakMap();
-  function effect(s, pos, kind, label, also) {
+  function effect(s, pos, kind, label, also, actor) {
     if (!effects.has(s)) effects.set(s, []);
     const pending = effects.get(s);
-    pending.push({ pos, kind, label, also });
+    pending.push({ pos, kind, label, also, actor });
     if (pending.length > 32) pending.shift();
   }
   function takeEffects(s) {
@@ -327,8 +442,8 @@
     const x = pos % W, y = Math.floor(pos / W);
     return [x > 0 ? pos - 1 : -1, x < W - 1 ? pos + 1 : -1, y > 0 ? pos - W : -1, y < H - 1 ? pos + W : -1].filter(i => i >= 0);
   }
-  function passable(tile) { return ['grass', 'bridge', 'path', 'plot', 'herbs', 'stump', 'fire',
-    'door', 'bed', 'table', 'stove', 'reeds', 'wildHerbs', 'clearedRuin'].includes(tile.type); }
+  function passable(tile) { return furniture.includes(tile.type) || ['grass', 'bridge', 'path', 'plot', 'field', 'herbs', 'stump', 'fire',
+    'reeds', 'wildHerbs', 'clearedRuin', 'spring', 'oldMill', 'clearedMill'].includes(tile.type); }
   function paths(s, start, blocked = -1, clearing) {
     const previous = Array(W * H).fill(-1);
     const blockedCells = blocked instanceof Set ? blocked : null;
@@ -353,6 +468,33 @@
     const trail = route(paths(s, home, -1, naturalObstacles), home, entry, false);
     for (const pos of trail ?? []) {
       if (naturalObstacles.has(pos)) s.tiles[pos].type = 'path';
+    }
+  }
+  function addValleyAreas(s) {
+    const reserved = new Set([
+      ...landmarks.map(landmarkPosition), ...(s.trails?.locations ?? []).map(site => site.pos),
+      ...(s.trails?.active?.path ?? []), ...s.colonists.flatMap(c => [c.pos, c.from, c.task?.pos, ...(c.task?.path ?? [])]),
+      ...(s.animals ?? []).flatMap(animal => [animal.pos, animal.origin])
+    ]);
+    const reachable = paths(s, home);
+    s.valleyAreas = {};
+    for (const [index, area] of valleyAreas.entries()) {
+      const x = area.x + ((s.seed >>> (index * 3)) % 3) - 1;
+      const anchor = at(x, area.y);
+      const sites = s.tiles.flatMap((tile, pos) => distance(pos, anchor) <= 8 && distance(pos, home) >= 14 &&
+        !reserved.has(pos) && !tile.order && !tile.floor &&
+        (area.type === 'tree' ? tile.type === 'tree' : ['grass', 'stump'].includes(tile.type)) &&
+        neighbors(pos).some(near => reachable[near] >= 0) ? [pos] : []);
+      const pos = sites.sort((a, b) => distance(a, anchor) - distance(b, anchor))[0];
+      if (pos === undefined) continue;
+      s.valleyAreas[area.id] = pos;
+      reserved.add(pos);
+      Object.assign(s.tiles[pos], { type: area.type, biome: area.biome });
+      for (const [near, tile] of s.tiles.entries()) {
+        const radius = 3 + ((near * 23 + s.seed) % 5) / 2;
+        if (near !== pos && !reserved.has(near) && !tile.floor && !tile.order && distance(pos, near) <= radius &&
+            ['grass', 'tree', 'stump', 'rock'].includes(tile.type)) tile.biome = area.biome;
+      }
     }
   }
   function workNeighbors(pos) {
@@ -422,6 +564,7 @@
   }
   const activeAnimals = s => (s.animals ?? []).filter(animal => animal.returnAt === undefined);
   const animalName = animal => animal.pen === undefined ? species[animal.kind].name : 'Домашняя коза';
+  const animalHP = animal => animal.hp ?? species[animal.kind].hp;
   function penFor(s, animal) {
     const reachable = paths(s, home);
     return s.tiles.findIndex((tile, pos) => tile.type === 'pen' && tile.order !== 'dismantle' &&
@@ -435,7 +578,8 @@
     if (order === 'tame') {
       if (animal.kind !== 'goat') return 'В долине приручают коз.';
       if (penFor(s, animal) < 0) return 'Нужен доступный загон со свободным местом.';
-      if (s.stock.food < tameCost) return 'Нужно 4 пищи для приручения.';
+      const food = Math.min(tameCost, ...campCrew(s).filter(c => workPriority(c, 'tame')).map(foodToTame));
+      if (s.stock.food < food) return 'Для приручения нужно пищи: ' + food + '.';
     }
     return '';
   }
@@ -475,6 +619,7 @@
         animal.pos = animal.from = spot;
         occupied.add(spot);
         delete animal.returnAt;
+        delete animal.hp;
         continue;
       }
       const interval = species[animal.kind].interval;
@@ -536,6 +681,7 @@
     const quote = journeyQuote(s, id, guide, plan);
     if (!quote || quote.reason || s.event || s.offers.length) return false;
     const { person, food, walk } = quote;
+    dropCarried(s, person);
     s.stock.food -= food;
     person.task = null;
     s.trails.active = { site: id, guide, plan, food, path: walk, stage: 'walking', departed: s.tick };
@@ -672,7 +818,7 @@
     return indoorBeds(s).filter(pos => warm.has(pos));
   }
   const shelters = s => buildings(s, 'hut') * 2 + buildings(s, 'damagedHut') + indoorBeds(s).length;
-  const protectedFood = s => 30 + buildings(s, 'pantry') * 16;
+  const protectedFood = s => 30 + buildings(s, 'pantry') * 16 + indoorFurniture(s, 'shelf').length * 8;
   const floodLoss = s => buildings(s, 'pantry') ? 2 : 8;
   const hasLens = s => !!s.trails?.completed.some(entry => entry.site === 'ridge');
   function buildRestriction(s, type) {
@@ -708,10 +854,11 @@
     const occupied = group.length;
     const queueCount = type => s.tiles.filter(tile => tile.order === type).length;
     return {
-      occupied, beds: shelters(s), bedsQueued: queueCount('hut') * 2 + queueCount('mend'),
+      occupied, beds: shelters(s), bedsQueued: queueCount('hut') * 2 + queueCount('mend') +
+        s.tiles.filter(tile => blueprint(tile) === 'bed').length,
       foodPerDay: occupied * ((s.weather === 'cold' ? 4 : 3) - Number(s.rations === 'light')), protectedFood: protectedFood(s),
       sick: group.filter(person => person.sick).length, fuelPerNight: profile.fuel,
-      fields: buildings(s, 'plot') + queueCount('plot'),
+      fields: crops.reduce((count, type) => count + buildings(s, type) + queueCount(type), 0),
       herbBeds: buildings(s, 'herbs') + queueCount('herbs'),
       nextCold: profile.cold.find(value => value >= today) ?? null,
       outlook: Array.from({ length: Math.min(4, LAST_DAY - today + 1) }, (_, offset) => {
@@ -739,7 +886,7 @@
       (s.tiles[a].variant === 5 ? 1 : 0) - (s.tiles[b].variant === 5 ? 1 : 0) || a - b);
     return ordered.find(pos => {
       if (!neighbors(pos).some(n => before[n] >= 0)) return false;
-      if (type === 'plot' || type === 'herbs') return true;
+      if (crops.includes(type) || type === 'herbs') return true;
       const after = paths(s, home, pos);
       return [...preserve].every(check => after[check] >= 0);
     });
@@ -759,6 +906,26 @@
     } else return null;
     const pos = placementNearCamp(s, type);
     return pos === undefined ? null : { type, pos, reason };
+  }
+  function landingPlan(s) {
+    const group = campCrew(s);
+    const readyBeds = shelters(s);
+    const fields = crops.reduce((count, type) => count + buildings(s, type), 0);
+    const fuel = modeOf(s).fuel;
+    return { people: group.length, readyBeds, fields, fuel, wood: s.stock.wood,
+      done: Number(readyBeds >= group.length) + Number(fields >= 2) + Number(s.stock.wood >= fuel) };
+  }
+  function queueStarter(s, type) {
+    if (s.result || !['hut', 'field'].includes(type)) return [];
+    const report = settlementReport(s);
+    const count = type === 'hut' ? Math.ceil((report.occupied - report.beds - report.bedsQueued) / 2) : 2 - report.fields;
+    const queued = [];
+    for (let i = 0; i < count; i++) {
+      const pos = placementNearCamp(s, type);
+      if (!setOrder(s, pos, type)) break;
+      queued.push(pos);
+    }
+    return queued;
   }
   const bondKey = (a, b) => Math.min(a.id, b.id) + ':' + Math.max(a.id, b.id);
   const bond = (s, a, b) => s.bonds?.[bondKey(a, b)] ?? 0;
@@ -839,7 +1006,34 @@
   const has = (c, id) => c.perks.includes(id);
   const proc = (s, c, id, chance) => has(c, id) && random(s) < chance;
   const rank = (c, id) => c.perks.filter(perk => perk === id).length;
-  const repeatable = ['practice', 'breath', 'resolve'].map(id => perks.find(p => p.id === id));
+  const workPriority = (c, job) => c.work?.[job] ?? 2;
+  const foodToTame = c => tameCost - Number(has(c, 'patientLure'));
+  const skillPace = (c, job) => 1 + rank(c, job + '.pace') * .05;
+  const skillEase = (c, job) => 1 / (1 + rank(c, job + '.ease') * .12);
+  const skillRhythm = (s, c, job) => {
+    const mastery = rank(c, job + '.rhythm');
+    return mastery > 0 && random(s) < Math.min(.65, mastery * .14);
+  };
+  function setWorkPriority(s, id, job, value) {
+    const c = s.colonists.find(person => person.id === id && !person.dead);
+    if (!c || !Object.hasOwn(workTypes, job) || !Number.isInteger(value) || !Object.hasOwn(workPriorities, value)) return false;
+    const previous = workPriority(c, job);
+    if (previous === value) return false;
+    (c.work ??= {})[job] = value;
+    const task = c.task;
+    const branch = workType(task?.job, task?.project ?? s.tiles[task?.pos]?.order);
+    const replan = branch && branch !== job && task.path.length && (task.work ?? 0) === 0 &&
+      value > 0 && value < (previous || Infinity) && value < workPriority(c, branch);
+    // A carrier finishes the delivery already in hand. New pickups use the new setting.
+    if (task?.job !== 'deliver' && ((value === 0 && branch === job) || replan)) {
+      if (task.job === 'heal') {
+        const patient = s.colonists.find(person => person.id === task.patient);
+        if (patient?.task?.healer === c.id) patient.task = null;
+      }
+      c.task = null;
+    }
+    return true;
+  }
   const cost = (tile, c) => Math.max(0, project(tile.order).cost - (material(tile.order) === 'wood' && has(c, 'frugal') ? 3 : 0));
   const bareGround = tile => ['grass', 'stump', 'path'].includes(tile.type);
   const wallProject = type => walls.includes(type);
@@ -862,6 +1056,14 @@
   function placementCells(s, cells, type) {
     if (type === 'cancel') return cells.filter(pos => blueprint(s.tiles[pos]));
     const pathsFromCamp = paths(s, home);
+    if (type === 'stockpile' || type === 'removeStockpile') return cells.filter(pos => {
+      const tile = s.tiles[pos];
+      if (!tile) return false;
+      return type === 'stockpile' ? bareGround(tile) && !tile.order && !tile.stockpile && pathsFromCamp[pos] >= 0 :
+        !!tile.stockpile;
+    });
+    if (type === 'clearArea') return cells.filter(pos =>
+      s.tiles[pos]?.type === 'tree' && !s.tiles[pos].order && neighbors(pos).some(n => pathsFromCamp[n] >= 0));
     if (type === 'mineArea') return cells.filter(pos => {
       const tile = s.tiles[pos];
       return miningJob(tile) && !tile.order && neighbors(pos).some(n => pathsFromCamp[n] >= 0);
@@ -875,9 +1077,10 @@
     if (tile.order) return type === 'door' && wallProject(blueprint(tile));
     if (type === 'dismantle') return !!removable(tile) && !(tile.type === 'beacon' && s.signal);
     if (Object.hasOwn(repairs, type)) return tile.type === repairs[type].from;
+    if (type === 'field') return !tile.floor && ['grass', 'stump'].includes(tile.type);
     if (modular.includes(type) && tile.type === 'tree') return true;
     if (type === 'door' && wallProject(tile.type)) return true;
-    if (floors.includes(type)) return !tile.floor && (bareGround(tile) || ['bed', 'door', 'table', 'stove'].includes(tile.type));
+    if (floors.includes(type)) return !tile.floor && (bareGround(tile) || furniture.includes(tile.type));
     if (modular.includes(type)) return bareGround(tile);
     return Object.hasOwn(builds, type) && (['grass', 'stump'].includes(tile.type) ||
       (['smelter', 'pen'].includes(type) && tile.type === 'path'));
@@ -909,6 +1112,9 @@
     for (const pos of placementCells(s, cells, type)) {
       const tile = s.tiles[pos];
       if (type === 'cancel') count += Number(setOrder(s, pos, null));
+      else if (type === 'stockpile') { tile.stockpile = true; count++; }
+      else if (type === 'removeStockpile') { delete tile.stockpile; count++; }
+      else if (type === 'clearArea') count += Number(setOrder(s, pos, 'wood'));
       else if (type === 'mineArea') {
         if (!tile.order) { tile.order = miningJob(tile); count++; }
       }
@@ -946,18 +1152,29 @@
     }
     return Object.keys(need).filter(key => need[key] > s.stock[key] && smeltable(s, key));
   }
+  function setCut(s, pos, enabled) {
+    const tile = s.tiles[pos];
+    if (s.result || tile?.type !== 'stonecutter' || tile.order) return false;
+    if (enabled) tile.cutNow = true;
+    else {
+      delete tile.cutNow;
+      for (const c of s.colonists) if (c.task?.job === 'cutStone' && c.task.pos === pos) c.task = null;
+    }
+    return true;
+  }
   function markProject(tile, type) {
     if (tile.type === 'tree' && modular.includes(type)) {
       tile.order = 'wood';
       tile.afterCut = type;
     } else tile.order = type;
   }
-  function roomPlan(anchor, s) {
-    if (!Number.isInteger(anchor) || anchor < 0 || anchor % W > W - 4 || Math.floor(anchor / W) > H - 4) return [];
+  function roomPlan(anchor, s, kind = 'room') {
+    if (!Object.hasOwn(roomTemplates, kind) || !Number.isInteger(anchor) || anchor < 0 ||
+        anchor % W > W - 4 || Math.floor(anchor / W) > H - 4) return [];
     const plan = [];
     for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
       const edge = x === 0 || x === 3 || y === 0 || y === 3;
-      const type = edge ? 'wall' : y === 1 ? 'bed' : 'floor';
+      const type = edge ? 'wall' : y === 1 ? roomTemplates[kind].furniture[x - 1] : 'floor';
       plan.push({ pos: anchor + y * W + x, type });
     }
     if (s && !plan.every(({ pos, type }) => canPlace(s, pos, type))) return [];
@@ -977,29 +1194,31 @@
         landmarks.some(({ pos }) => after[pos] < 0)) return false;
     return [...walls].every(pos => workNeighbors(pos).some(near => after[near] >= 0));
   }
-  function nearbyRoom(s) {
+  function nearbyRoom(s, kind = 'room') {
     const candidates = [];
     for (let pos = 0; pos < s.tiles.length; pos++) {
-      const plan = roomPlan(pos, s);
+      const plan = roomPlan(pos, s, kind);
       if (plan.length) candidates.push({
         pos, score: distance(home, pos + W + 1) + plan.filter(cell => s.tiles[cell.pos].type === 'tree').length
       });
     }
     return candidates.sort((a, b) => a.score - b.score)[0]?.pos;
   }
-  function queueRoom(s, anchor) {
-    const plan = roomPlan(anchor, s);
+  function queueRoom(s, anchor, kind = 'room') {
+    const plan = roomPlan(anchor, s, kind);
     if (!plan.length) return false;
     for (const { pos, type } of plan) {
       markProject(s.tiles[pos], type);
-      if (type === 'bed') s.tiles[pos].orderFloor = true;
+      if (roomTemplates[kind].furniture.includes(type)) s.tiles[pos].orderFloor = true;
     }
     return true;
   }
   function treatment(s, healer, patient, healerPaths) {
     const patientPaths = patient === healer ? healerPaths : paths(s, patient.pos);
     const consulting = s.tiles.flatMap((tile, pos) => tile.type === 'infirmary' ? neighbors(pos) : []);
-    const places = [...new Set(consulting), home];
+    const hospital = indoorFurniture(s, 'hospitalBed').filter(pos =>
+      !s.colonists.some(c => !c.dead && c.task?.job === 'heal' && c.task.pos === pos));
+    const places = new Set([...hospital, ...consulting, home]);
     const choices = [];
     for (const pos of places) {
       if (!passable(s.tiles[pos])) continue;
@@ -1007,15 +1226,136 @@
       const patientWalk = route(patientPaths, patient.pos, pos, false);
       if (!healerWalk || !patientWalk) continue;
       const clinic = consulting.includes(pos);
-      choices.push({ pos, healerWalk, patientWalk, clinic, score: Math.max(healerWalk.length, patientWalk.length) - (clinic ? 5 : 0) });
+      const bed = hospital.includes(pos);
+      choices.push({ pos, healerWalk, patientWalk, clinic, bed,
+        score: Math.max(healerWalk.length, patientWalk.length) - (bed ? 12 : clinic ? 5 : 0) });
     }
     const place = choices.sort((a, b) => a.score - b.score)[0];
     if (!place) return null;
-    if (patient !== healer) patient.task = { job: 'recover', healer: healer.id, pos: place.pos, path: place.patientWalk };
-    return { job: 'heal', patient: patient.id, pos: place.pos, path: place.healerWalk, work: 0, clinic: place.clinic, rendezvous: true };
+    return { job: 'heal', patient: patient.id, pos: place.pos, path: place.healerWalk, work: 0,
+      clinic: place.clinic, hospital: place.bed, rendezvous: true, patientWalk: place.patientWalk };
+  }
+  const storageCell = tile => tile.stockpile && bareGround(tile) && (!tile.order || floors.includes(tile.order));
+  const pileAt = (s, pos, key) => s.piles.find(pile => pile.pos === pos && pile.key === key);
+  function addPile(s, pos, key, amount) {
+    const existing = pileAt(s, pos, key);
+    if (existing) existing.amount += amount;
+    else s.piles.push({ pos, key, amount });
+  }
+  function dropCarried(s, person) {
+    if (!person.carry) return;
+    const { key, amount } = person.carry;
+    addPile(s, person.pos, key, amount);
+    delete person.carry;
+  }
+  function prioritizePile(s, pos) {
+    if (s.result) return false;
+    const piles = s.piles.filter(pile => pile.pos === pos);
+    for (const pile of piles) pile.urgent = true;
+    return piles.length > 0;
+  }
+  function gatherStock(s, pos, key, amount) {
+    if (s.tiles.some(storageCell)) addPile(s, pos, key, amount);
+    else s.stock[key] += amount;
+  }
+  function storageDestination(s, c, previous) {
+    const sites = s.tiles.flatMap((tile, pos) => storageCell(tile) && previous[pos] >= 0 ? [pos] : []);
+    if (sites.length) {
+      let best = null;
+      for (const pos of sites) {
+        const path = route(previous, c.pos, pos, false);
+        if (!best || path.length < best.path.length) best = { job: 'deliver', pos, path };
+      }
+      return best;
+    }
+    const path = route(previous, c.pos, home, false);
+    return path ? { job: 'deliver', pos: home, path } : null;
+  }
+  function haulWork(s, c, task) {
+    const { pos, key } = task;
+    if (task.job === 'deliver') {
+      if (c.carry && (pos === home || storageCell(s.tiles[pos]))) {
+        const { key, amount } = c.carry;
+        s.stock[key] += amount;
+        effect(s, pos, 'delivery', '+' + amount + ' ' + haulLabels[key]);
+        delete c.carry;
+        award(s, c, 'haul', 2);
+      }
+      c.task = null;
+      return;
+    }
+    const pile = pileAt(s, pos, key);
+    if (pile) {
+      const capacity = 8 + (has(c, 'strongBack') ? 2 : 0) + (has(c, 'cart') ? 4 : 0);
+      c.carry = { key, amount: 0 };
+      const pickup = source => {
+        const amount = Math.min(capacity - c.carry.amount, source.amount);
+        c.carry.amount += amount;
+        source.amount -= amount;
+        if (!source.amount) s.piles.splice(s.piles.indexOf(source), 1);
+      };
+      pickup(pile);
+      if (c.carry.amount < capacity && has(c, 'handOff')) {
+        const next = s.piles.find(source => source.key === key && source.pos !== pos && distance(c.pos, source.pos) <= 1 &&
+          !campCrew(s).some(person => person !== c && person.task?.job === 'haul' &&
+            person.task.pos === source.pos && person.task.key === key));
+        if (next) {
+          pickup(next);
+          effect(s, next.pos, 'delivery', 'Подхват по пути!');
+        }
+      }
+    }
+    c.task = null;
+  }
+  function huntFinished(s, c, animal) {
+    addPile(s, animal.pos, 'food', species[animal.kind].food + (has(c, 'fieldDress') ? 4 : 0));
+    animal.returnAt = s.tick + DAY * 2;
+    delete animal.order;
+    note(s, `${c.name} заканчивает охоту. Добычу ещё нужно отнести в лагерь.`, 'good', 'trails');
+  }
+  function fightBoar(s, c, task, animal) {
+    if (task.swingAt === undefined) {
+      task.swingAt = s.tick + 1;
+      effect(s, c.pos, 'windup', null, [animal.pos], c.id);
+      task.windup = (task.windup ?? 0) + skillPace(c, 'hunt') - 1;
+      if (task.windup < 1 && !skillRhythm(s, c, 'hunt')) return;
+      if (task.windup >= 1) task.windup--;
+      task.swingAt = s.tick;
+    }
+    if (s.tick < task.swingAt) return;
+    const first = animalHP(animal) === species.boar.hp && has(c, 'firstLunge');
+    const critical = proc(s, c, 'cleanStrike', .25);
+    const damage = ((c.job === 'forage' ? 5 : 4) + (first ? 2 : 0)) * (critical ? 2 : 1);
+    animal.hp = Math.max(0, animalHP(animal) - damage);
+    c.energy = clamp(c.energy - 3 * skillEase(c, 'hunt'));
+    effect(s, animal.pos, 'meleeHit', (critical ? 'Точный удар! ' : '') + '−' + damage, [c.pos], animal.id);
+    if (!animal.hp) {
+      huntFinished(s, c, animal);
+      award(s, c, 'hunt', 3);
+      c.task = null;
+      return;
+    }
+    delete task.swingAt;
+    if (animal.hp > species.boar.hp / 2) return;
+    c.hp = Math.max(1, c.hp - species.boar.damage);
+    if (!c.sick || c.ailment === 'bruise') {
+      c.ailment = 'bruise';
+      c.sick = Math.max(c.sick, 16);
+    }
+    effect(s, c.pos, 'counter', '−' + species.boar.damage, [animal.pos], c.id);
+    if (c.hp > 27 && c.energy > 16) return;
+    delete animal.order;
+    const retreat = route(paths(s, c.pos), c.pos, home, false);
+    c.task = retreat ? { job: 'retreat', pos: home, path: retreat } : null;
+    note(s, `${c.name} отступает от кабана. Охота остановлена.`, 'bad', 'people');
   }
   function chooseTask(s, c) {
     const previous = paths(s, c.pos);
+    if (c.carry) {
+      const delivery = storageDestination(s, c, previous);
+      if (delivery) return delivery;
+      dropCarried(s, c);
+    }
     const night = s.tick % DAY >= 37 || s.tick % DAY < 5;
     const nearby = campCrew(s);
     if (c.energy < 24 || (night && c.energy < 72)) {
@@ -1024,23 +1364,42 @@
       return { job: 'rest', pos, path: route(previous, c.pos, pos, false) || [] };
     }
     const others = nearby.filter(person => person !== c && person.task);
-    const patients = nearby.filter(p => p.sick && !journeyOf(s, p) && (p.hp < 92 || p.sick > 20) &&
-      !others.some(other => other.task.job === 'heal' && other.task.patient === p.id));
-    const medicinesBooked = others.filter(person => person.task.job === 'heal').length;
-    if (s.stock.meds > medicinesBooked && patients.length) {
-      const eligible = patients.filter(person => c.job === 'heal' || person.hp < 68).sort((a, b) => a.hp - b.hp);
-      for (const patient of eligible) {
-        const care = treatment(s, c, patient, previous);
-        if (care) return care;
-      }
-    }
     const taken = new Set(others.filter(p => !['rest', 'heal', 'recover', 'clearSite'].includes(p.task.job)).map(p => p.task.pos));
     const foodTarget = protectedFood(s) + (s.focus === 'farm' ? 32 : 0);
     const candidates = [];
+    const carePriority = workPriority(c, 'heal');
+    if (carePriority && s.stock.meds > others.filter(person => person.task.job === 'heal').length) {
+      const patients = nearby.filter(p => p.sick && (p.hp < 92 || p.sick > 20) &&
+        (c.job === 'heal' || carePriority === 1 || p.hp < 68) &&
+        p.task?.job !== 'heal' && p.task?.job !== 'recover' &&
+        !others.some(other => other.task.job === 'heal' && other.task.patient === p.id)).sort((a, b) => a.hp - b.hp);
+      for (const patient of patients) {
+        const care = treatment(s, c, patient, previous);
+        if (!care) continue;
+        candidates.push({ ...care, score: Infinity });
+        break;
+      }
+    }
+    const piles = workPriority(c, 'haul') ? s.piles : [];
+    const suppliesReachable = piles.length ? paths(s, home) : null;
+    for (const pile of piles) {
+      if (others.some(person => person.task.job === 'haul' && person.task.pos === pile.pos && person.task.key === pile.key)) continue;
+      const adjacent = !passable(s.tiles[pile.pos]);
+      if (!(adjacent ? neighbors(pile.pos) : [pile.pos]).some(pos => suppliesReachable[pos] >= 0)) continue;
+      const path = route(previous, c.pos, pile.pos, adjacent);
+      if (path) candidates.push({ job: 'haul', key: pile.key, pos: pile.pos, path,
+        score: (pile.urgent ? 47 : 34) - path.length * .5 });
+    }
     const demand = s.tiles.some(tile => tile.type === 'smelter') ? smeltingDemand(s) : [];
+    const blocksNeeded = s.stock.stone >= 2 && s.tiles.some(tile => tile.type === 'stonecutter') &&
+      s.tiles.reduce((sum, tile) => {
+        const plan = blueprint(tile);
+        return sum + (material(plan) === 'blocks' && tile.delivered === undefined ? project(plan).cost : 0);
+      }, 0) > s.stock.blocks;
     for (const animal of activeAnimals(s)) {
-      if (!animal.order || others.some(other => other.task.animal === animal.id)) continue;
-      if (animal.order === 'tame' && (s.stock.food < tameCost || penFor(s, animal) < 0)) continue;
+      if (!animal.order || !workPriority(c, animal.order) || others.some(other => other.task.animal === animal.id)) continue;
+      if (animal.kind === 'boar' && c.hp <= 27) continue;
+      if (animal.order === 'tame' && (s.stock.food < foodToTame(c) || penFor(s, animal) < 0)) continue;
       const path = route(previous, c.pos, animal.pos, true);
       if (!path) continue;
       candidates.push({ job: animal.order, animal: animal.id, pos: animal.pos, path, work: 0,
@@ -1057,9 +1416,11 @@
         if (tile.order === 'hut' && shelters(s) < nearby.length) priority += 6;
       } else if (tile.type === 'smelter' && !tile.order && (metal = tile.smelt ?? demand[0]) && smeltable(s, metal)) {
         job = 'smelt'; priority = tile.smelt ? 27 : 21;
+      } else if (tile.type === 'stonecutter' && !tile.order && s.stock.stone >= 2 && (tile.cutNow || blocksNeeded)) {
+        job = 'cutStone'; priority = tile.cutNow ? 26 : 21;
       } else if (tile.type === 'kitchen' && !tile.order && s.stock.food >= 3 && s.meals < nearby.length) {
         job = 'cook'; priority = c.skills.cook?.level > 1 ? 22 : 17;
-      } else if (tile.type === 'plot' && s.tick >= tile.ready && s.stock.food < foodTarget) {
+      } else if (crops.includes(tile.type) && s.tick >= tile.ready && s.stock.food < foodTarget) {
         job = 'farm'; priority = s.stock.food < 12 ? 25 : 13;
       } else if (tile.type === 'herbs' && s.tick >= tile.ready && s.stock.meds < 6) {
         job = 'herbs'; priority = s.stock.meds < 2 ? 15 : 6;
@@ -1070,41 +1431,54 @@
           (!tile.bareUntil || s.tick >= tile.bareUntil) && s.stock.food < 18 && distance(pos, home) <= 12) {
         job = 'forage'; priority = s.stock.food < 7 ? 18 : 7;
       } else continue;
+      const branch = workType(job, tile.order);
+      if (!workPriority(c, branch)) continue;
       if (tile.urgent && (job === 'build' || job === 'wood')) priority += 12;
       const wall = job === 'build' && wallProject(tile.order);
       const after = wall ? paths(s, home, pos) : null;
       const approaches = wall ? workNeighbors(pos).filter(next => after[next] >= 0) :
-        job === 'build' && [...floors, 'bed', 'door', 'table', 'stove'].includes(tile.order) ? [...neighbors(pos), pos] :
-        job === 'wood' || job === 'build' || job === 'smelt' || job === 'cook' || Object.hasOwn(gathering, job);
+        job === 'build' && (floors.includes(tile.order) || furniture.includes(tile.order)) ? [...neighbors(pos), pos] :
+        ['wood', 'build', 'smelt', 'cutStone', 'cook'].includes(job) || Object.hasOwn(gathering, job);
       const path = route(previous, c.pos, pos, approaches);
       if (!path) continue;
-      if (job === c.job || (job === 'forage' && c.job === 'farm') || (job === 'herbs' && c.job === 'heal')) priority += 6;
+      if (branch === c.job || (job === 'forage' && c.job === 'farm')) priority += 6;
       if (s.focus === job || (s.focus === 'farm' && job === 'forage')) priority += 10;
       const task = { job, pos, path, work: job === 'build' ? tile.buildWork ?? 0 : 0, score: priority - path.length * .9 };
       if (job === 'build') task.project = tile.order;
       if (job === 'smelt') task.metal = metal;
       candidates.push(task);
     }
-    return candidates.sort((a, b) => b.score - a.score)[0] || null;
+    const priority = task => workPriority(c, workType(task.job, task.project));
+    const task = candidates.sort((a, b) => priority(a) - priority(b) || b.score - a.score)[0] || null;
+    if (task?.job === 'heal') {
+      if (task.patient !== c.id) {
+        const patient = nearby.find(person => person.id === task.patient);
+        patient.task = { job: 'recover', healer: c.id, pos: task.pos, path: task.patientWalk };
+      }
+      delete task.patientWalk;
+    }
+    return task;
   }
   const xpTarget = level => 5 + (level - 1) * 5;
   function award(s, c, job, points) {
+    if (job === 'forage' && proc(s, c, 'stash', .18)) s.stock.meds++;
     const skill = c.skills[job] ?? (c.skills[job] = { level: 1, xp: 0 });
     skill.xp += points;
     if (skill.xp < xpTarget(skill.level)) return;
     skill.xp -= xpTarget(skill.level);
     skill.level++;
     const owned = [...c.perks, ...s.offers.filter(o => o.id === c.id).flatMap(o => o.cards)];
-    const pool = perks.filter(p => (!p.job || p.job === job) && (!p.unlock || s.unlocked.includes(p.unlock)) && !owned.includes(p.id));
-    const cards = repeatable.map(fallback => {
-      const tier = pool.filter(p => p.rarity === fallback.rarity);
-      if (!tier.length) return fallback.id;
-      const culinary = job === 'cook' ? tier.filter(p => p.job === 'cook') : [];
-      if (culinary.length && fallback.rarity === 'Редкая') return sample(s, culinary).id;
-      return sample(s, [...tier, ...culinary, ...culinary]).id;
+    const pool = perks.filter(p => p.job === job && !p.repeatable &&
+      (!p.unlock || s.unlocked.includes(p.unlock)) && !owned.includes(p.id));
+    const cards = skillRanks.map(([key, , rarity]) => {
+      const fallback = job + '.' + key;
+      const tier = pool.filter(p => p.rarity === rarity);
+      if (!tier.length) return fallback;
+      const draw = Math.floor(random(s) * (tier.length * 4 + 1));
+      return draw === tier.length * 4 ? fallback : tier[Math.floor(draw / 4)].id;
     });
     s.offers.push({ id: c.id, job, level: skill.level, cards });
-    note(s, `${c.name} повышает уровень навыка «${jobs[job]}».`, 'good', 'people');
+    note(s, `${c.name} повышает уровень навыка «${workTypes[job].name}».`, 'good', 'people');
   }
   function pick(s, id) {
     const offer = s.offers[0];
@@ -1154,7 +1528,14 @@
   }
   function harvestPlot(s, pos, amount) {
     s.stock.food += amount;
-    s.tiles[pos].ready = s.tick + (s.weather === 'cold' ? 46 : 29);
+    const tile = s.tiles[pos];
+    tile.ready = s.tick + (s.weather === 'cold' ? 46 : 29) + (tile.type === 'field' ? 4 : 0);
+  }
+  const cropYield = (s, tile) => tile.type === 'field' ? (s.weather === 'cold' ? 3 : 4) : (s.weather === 'cold' ? 4 : 7);
+  function extract(s, pos, resource, amount) {
+    gatherStock(s, pos, resource.stock, amount);
+    s.tiles[pos].type = 'grass';
+    delete s.tiles[pos].order;
   }
   function work(s, c, friend) {
     const task = c.task || (c.task = chooseTask(s, c));
@@ -1162,7 +1543,7 @@
     const { job } = task;
     const animal = task.animal === undefined ? null : s.animals.find(entry => entry.id === task.animal);
     if (task.animal !== undefined) {
-      if (!animal || animal.order !== job || (job === 'tame' && (s.stock.food < tameCost || penFor(s, animal) < 0))) {
+      if (!animal || animal.order !== job || (job === 'tame' && (s.stock.food < foodToTame(c) || penFor(s, animal) < 0))) {
         c.task = null; return;
       }
       if (animal.pos !== task.pos) {
@@ -1188,14 +1569,30 @@
           s.stock[material(tile.order)] < cost(tile, c)))) ||
         (resource && (tile.type !== resource.tile || tile.order !== job)) ||
         (job === 'smelt' && (tile.type !== 'smelter' || tile.order || !smeltable(s, task.metal))) ||
+        (job === 'cutStone' && (tile.type !== 'stonecutter' || tile.order || s.stock.stone < 2)) ||
         (job === 'cook' && (tile.type !== 'kitchen' || tile.order || s.stock.food < 3 || s.meals >= campCrew(s).length)) ||
-        (['farm', 'herbs'].includes(job) && s.tick < tile.ready) ||
+        (job === 'farm' && (!crops.includes(tile.type) || s.tick < tile.ready)) ||
+        (job === 'herbs' && (tile.type !== 'herbs' || s.tick < tile.ready)) ||
         (job === 'forage' && (s.weather === 'cold' || s.tick < tile.bareUntil))) { c.task = null; return; }
     if (task.path.length) {
-      if (passable(s.tiles[task.path[0]])) { c.pos = task.path.shift(); return; }
+      if (passable(s.tiles[task.path[0]])) {
+        c.pos = task.path.shift();
+        if (job === 'haul' || job === 'deliver') {
+          c.energy = clamp(c.energy - .5 * skillEase(c, 'haul'));
+          task.stride = (task.stride ?? 0) + skillPace(c, 'haul') - 1;
+          if (task.path.length && passable(s.tiles[task.path[0]]) &&
+              (task.stride >= 1 || skillRhythm(s, c, 'haul'))) {
+            if (task.stride >= 1) task.stride--;
+            c.pos = task.path.shift();
+          }
+        }
+        return;
+      }
       c.task = null; return;
     }
-    if (job === 'clearSite') { c.task = null; return; }
+    if (job === 'clearSite' || job === 'retreat') { c.task = null; return; }
+    if (job === 'haul' || job === 'deliver') { haulWork(s, c, task); return; }
+    if (job === 'hunt' && animal?.kind === 'boar') { fightBoar(s, c, task, animal); return; }
     if (job === 'rest') {
       const sheltered = campCrew(s).indexOf(c) < shelters(s);
       c.energy = clamp(c.energy + (sheltered ? 9 : 6) * (has(c, 'vigor') ? 1.5 : 1) * (1 + rank(c, 'breath') * .03));
@@ -1208,17 +1605,34 @@
       tile.delivered = cost(tile, c);
       s.stock[material(tile.order)] -= tile.delivered;
     }
-    const craft = resource?.skill ?? (animal ? 'forage' : job === 'herbs' ? 'heal' : job === 'smelt' ? 'build' : job);
-    let speed = (craft === c.job ? 1.25 : 1) * (c.sick ? .68 : 1) * (s.weather === 'rain' ? .83 : 1) * (1 + rank(c, 'practice') * .04);
+    const craft = workType(job, task.project ?? tile.order);
+    const specialist = craft === c.job || (craft === 'hunt' && c.job === 'forage');
+    let speed = (specialist ? 1.25 : 1) * (c.sick ? .68 : 1) * (s.weather === 'rain' ? .83 : 1) *
+      (1 + rank(c, 'practice') * .04) * skillPace(c, craft);
+    if (skillRhythm(s, c, craft)) speed *= 2;
     if (friend) speed *= 1.1;
     if (has(c, 'bright') && c.mood >= 70) speed *= 1.35;
-    if (has(c, 'frame') && job === 'build') speed *= 1.35;
+    if (has(c, 'frame') && craft === 'build') speed *= 1.35;
     if (has(c, 'heart')) c.mood = clamp(c.mood + .65);
-    c.energy = clamp(c.energy - (c.trait === 'hardy' ? 1.2 : 1.7) * (has(c, 'steady') ? .7 : 1) * (s.rations === 'light' ? 1.16 : 1));
+    c.energy = clamp(c.energy - (c.trait === 'hardy' ? 1.2 : 1.7) * (has(c, 'steady') ? .7 : 1) *
+      (s.rations === 'light' ? 1.16 : 1) * skillEase(c, craft));
     const required = resource?.time ?? (animal ? species[animal.kind].time :
-      job === 'build' ? project(tile.order).time : { wood: 5, farm: 4, forage: 4, heal: 3, herbs: 5, smelt: 5, cook: 3 }[job]);
+      job === 'build' ? project(tile.order).time : { wood: 5, farm: 4, forage: 4, heal: 3, herbs: 5, smelt: 5, cutStone: 5, cook: 3 }[job]);
     if (job === 'wood') speed = axeStrike(s, c, task, speed, required);
-    if (job === 'build' && !task.work && Object.hasOwn(builds, tile.order) && proc(s, c, 'brace', .25)) {
+    if (!task.work && craft === 'mine' && has(c, 'faultLine')) {
+      speed += required / 3;
+      effect(s, pos, 'crit', 'По жилке!');
+    }
+    if (!task.work && job === 'tame' && has(c, 'familiarCall')) {
+      speed += required / 2;
+      effect(s, pos, 'heal', 'Знакомый зов!');
+    }
+    if (!task.work && job === 'hunt' && has(c, 'firstLunge')) speed += required / 3;
+    if (craft === 'farm' && job === 'build' && !task.work && has(c, 'seedbed')) {
+      speed += required / 2;
+      effect(s, pos, 'harvest', 'Рядок за рядком!');
+    }
+    if (craft === 'build' && !task.work && Object.hasOwn(builds, tile.order) && proc(s, c, 'brace', .25)) {
       speed = Math.max(speed, required / 2);
       effect(s, pos, 'hammer', 'Каркас с размаха!');
     }
@@ -1227,57 +1641,82 @@
     if (task.work < required) return;
     if (animal) {
       if (job === 'hunt') {
-        const amount = species[animal.kind].food;
-        s.stock.food += amount;
-        animal.returnAt = s.tick + DAY * 2;
-        note(s, `${c.name} возвращается с охоты. В запасе на ${amount} порций больше.`, 'good', 'trails');
+        huntFinished(s, c, animal);
       } else {
         const pen = penFor(s, animal);
-        s.stock.food -= tameCost;
+        s.stock.food -= foodToTame(c);
         animal.pen = animal.pos = animal.from = pen;
         animal.milkAt = s.tick + milkInterval;
+        if (has(c, 'milkWelcome')) {
+          s.stock.food += milkAmount;
+          effect(s, pen, 'bonus', '+' + milkAmount + ' · Первое молоко');
+        }
         note(s, `${c.name} приводит дикую козу в загон.`, 'good', 'people');
       }
       delete animal.order;
     } else if (job === 'smelt') {
       s.stock[recipes[task.metal].ore] -= 2;
-      s.stock.wood--;
-      s.stock[task.metal] += 2;
+      if (proc(s, c, 'hotKiln', .30)) effect(s, pos, 'bonus', 'Без дров!');
+      else s.stock.wood--;
+      const amount = proc(s, c, 'doubleCast', .30) ? 4 : 2;
+      s.stock[task.metal] += amount;
+      if (amount > 2) effect(s, pos, 'bonus', 'Двойная отливка!');
       delete tile.smelt;
-      note(s, `${c.name} заканчивает плавку. В запасе +2 ${materials[task.metal][1]}.`, 'construction');
+      note(s, `${c.name} заканчивает плавку. В запасе +${amount} ${materials[task.metal][1]}.`, 'construction');
+    } else if (job === 'cutStone') {
+      s.stock.stone -= 2;
+      const amount = proc(s, c, 'wideChisel', .35) ? 5 : 3;
+      s.stock.blocks += amount;
+      if (amount > 3) effect(s, pos, 'bonus', '+2 блока');
+      delete tile.cutNow;
+      note(s, `${c.name} вырезает каменные блоки (+${amount}).`, 'construction');
     } else if (job === 'wood') {
       const bonus = (has(c, 'grain') ? 2 : 0) + (proc(s, c, 'timberCache', .30) ? 3 : 0);
-      s.stock.wood += 5 + bonus;
+      gatherStock(s, pos, 'wood', 5 + bonus);
       effect(s, pos, bonus ? 'bonus' : 'wood', bonus ? '+' + (5 + bonus) + ' древесины' : null);
-      tile.type = 'stump'; tile.regrow = s.tick + 140;
+      tile.type = 'stump'; tile.regrow = s.tick + (tile.biome === 'birch' ? 90 : 140);
       if (tile.afterCut) { tile.order = tile.afterCut; delete tile.afterCut; }
       else delete tile.order;
     } else if (job === 'cook') {
       finishCooking(s, c, pos);
     } else if (resource) {
       if (resource.stock) {
-        s.stock[resource.stock] += resource.amount;
-        tile.type = 'grass';
+        const bonus = proc(s, c, 'richSeam', .35) ? 3 : 0;
+        extract(s, pos, resource, resource.amount + bonus);
+        if (bonus) effect(s, pos, 'bonus', 'Богатая жила! +' + bonus);
+        const adjacent = neighbors(pos).find(near => s.tiles[near].order === job && s.tiles[near].type === resource.tile &&
+          !campCrew(s).some(person => person.task?.job === job && person.task.pos === near));
+        if (adjacent !== undefined && proc(s, c, 'echoPick', .30)) {
+          extract(s, adjacent, resource, resource.amount);
+          effect(s, adjacent, 'crit', 'Камнепад!');
+        }
+        note(s, `${c.name} добывает ${resource.amount + bonus} ${materials[resource.stock][1]}.`, 'journey', 'trails');
       } else if (job === 'salvage') {
         s.stock.wood += 8; s.stock.food += 6; s.stock.stone += 4; s.stock.meds++;
         tile.type = 'clearedRuin';
+      } else if (job === 'millSalvage') {
+        s.stock.wood += 10; s.stock.stone += 3; s.stock.blocks += 2;
+        tile.type = 'clearedMill';
+      } else if (job === 'springGather') {
+        s.stock.food += 5; s.stock.meds++;
+        tile.ready = s.tick + 75;
       } else {
         s.stock[job === 'fish' ? 'food' : 'meds'] += job === 'fish' ? 8 : 2;
         tile.ready = s.tick + (job === 'fish' ? 64 : 88);
       }
       delete tile.order;
-      note(s, c.name + ' ' + resource.log, 'journey', 'trails');
+      if (resource.log) note(s, c.name + ' ' + resource.log, 'journey', 'trails');
     } else if (job === 'farm' || job === 'forage') {
-      const yieldAmount = (job === 'farm' ? (s.weather === 'cold' ? 4 : 7) : 3 + (c.job === 'forage' ? 1 : 0) + (has(c, 'satchel') ? 2 : 0)) +
-        (has(c, 'basket') ? 2 : 0);
+      const yieldAmount = (job === 'farm' ? cropYield(s, tile) : 3 + (c.job === 'forage' ? 1 : 0) + (has(c, 'satchel') ? 2 : 0)) +
+        (job === 'farm' && has(c, 'basket') ? 2 : 0);
       if (job === 'farm') {
         const doubled = proc(s, c, 'double', .35);
         harvestPlot(s, pos, yieldAmount * (doubled ? 2 : 1));
         if (doubled) effect(s, pos, 'harvest', 'Двойной урожай!');
-        const adjacent = neighbors(pos).find(near => s.tiles[near].type === 'plot' && !s.tiles[near].order &&
+        const adjacent = neighbors(pos).find(near => crops.includes(s.tiles[near].type) && !s.tiles[near].order &&
           s.tick >= s.tiles[near].ready && !s.colonists.some(person => person.task?.job === 'farm' && person.task.pos === near));
         if (adjacent !== undefined && proc(s, c, 'rowHarvest', .30)) {
-          harvestPlot(s, adjacent, yieldAmount);
+          harvestPlot(s, adjacent, cropYield(s, s.tiles[adjacent]) + (has(c, 'basket') ? 2 : 0));
           effect(s, pos, 'harvest', 'Урожайная волна!', [adjacent]);
         }
       } else {
@@ -1313,11 +1752,12 @@
       }
       else if (order === 'dismantle') {
         const type = bareGround(tile) ? tile.floorKind ?? 'floor' : tile.type === 'damagedHut' ? 'hut' : tile.type;
-        s.stock[material(type)] += Math.floor(((floors.includes(type) ? tile.floorCost : tile.builtCost) ?? builds[type].cost) / 2);
+        const invested = (floors.includes(type) ? tile.floorCost : tile.builtCost) ?? builds[type].cost;
+        s.stock[material(type)] += has(c, 'salvageFrame') ? invested : Math.floor(invested / 2);
         if (floors.includes(type)) { delete tile.floor; delete tile.floorCost; delete tile.floorKind; }
         else {
           tile.type = tile.foundation ?? 'grass';
-          delete tile.foundation; delete tile.builtCost; delete tile.smelt;
+          delete tile.foundation; delete tile.builtCost; delete tile.smelt; delete tile.cutNow;
         }
       } else {
         if (!restoring) {
@@ -1329,17 +1769,19 @@
         }
         if (tile.orderFloor && !tile.floor) { tile.floor = true; tile.floorCost = 0; }
         tile.type = restoring?.to ?? order;
+        delete tile.stockpile;
       }
       clearOrder(tile);
-      if (tile.type === 'plot') tile.ready = s.tick + 18;
+      if (crops.includes(tile.type)) tile.ready = s.tick + (tile.type === 'field' ? (has(c, 'seedbed') ? 17 : 23) : 18);
       if (tile.type === 'herbs') tile.ready = s.tick + 28;
       if (!modular.includes(order)) note(s, restoring ? restoring.restored :
         `Постройка «${project(order).name}» завершена.`, 'construction');
     } else {
       s.stock.meds--;
-      const clinic = task.rendezvous ? task.clinic : buildings(s, 'infirmary') > 0;
+      const hospital = task.hospital && tile.type === 'hospitalBed' && indoorTiles(s)[pos];
+      const clinic = hospital || (task.rendezvous ? task.clinic : buildings(s, 'infirmary') > 0);
       patient.sick = Math.max(0, patient.sick - (c.job === 'heal' || clinic ? 64 : 44));
-      patient.hp = clamp(patient.hp + 15 + (clinic ? 6 : 0) + (has(c, 'herbal') ? 16 : 0));
+      patient.hp = clamp(patient.hp + 15 + (hospital ? 12 : clinic ? 6 : 0) + (has(c, 'herbal') ? 16 : 0));
       if (patient !== c && patient.task?.healer === c.id) patient.task = null;
       changeBond(s, c, patient, 2);
       const second = campCrew(s).find(person => person !== patient && person.sick && distance(person.pos, pos) <= 4);
@@ -1350,8 +1792,7 @@
       }
       note(s, `${patient.name} получает лекарство.`, 'good', 'people');
     }
-    if (has(c, 'stash') && random(s) < .18) s.stock.meds++;
-    award(s, c, job === 'forage' && c.job !== 'forage' ? 'farm' : craft,
+    award(s, c, craft,
       job === 'build' ? (modular.includes(task.project) || task.project === 'dismantle' ? 1 : 3) : 2);
     c.task = null;
   }
@@ -1481,6 +1922,7 @@
       c.hp = clamp(c.hp + (c.sick ? (c.trait === 'careful' ? -.29 : -.52) - (c.ailment === 'frost' ? .24 : 0) : .29) -
         exposure - (c.hunger >= 48 ? 1.85 : 0));
       if (c.hp <= 0) {
+        dropCarried(s, c);
         c.dead = true; c.task = null;
         group.forEach(other => { other.mood = clamp(other.mood - (bond(s, c, other) >= 3 ? 27 : 19)); });
         note(s, `${c.name} больше не вернётся к костру.`, 'bad', 'people');
@@ -1522,7 +1964,7 @@
     const notable = (highlights.size ? s.log.filter(entry => highlights.has(entry)) : s.log.slice(0, 4)).reverse();
     history.unshift({
       number: meta.runs, seed: s.seed, mode: s.mode ?? 'valley', scenario: s.scenario ?? 'standard',
-      profession: s.profession ?? 'build', ending, survived, embers, party, trail, highlights: notable
+      profession: s.profession ?? 'build', kit: s.kit ?? 'balanced', ending, survived, embers, party, trail, highlights: notable
     });
     if (history.length > 24) history.length = 24;
     return true;
@@ -1533,15 +1975,16 @@
     meta.embers -= item.cost; meta.unlocked.push(id);
     return true;
   }
-  const api = { W, H, DAY, LAST_DAY, home, jobs, traits, perks, unlocks, builds, weather, ailments, focusLabels,
+  const api = { W, H, DAY, LAST_DAY, home, jobs, workTypes, workPriorities, workType, workPriority, setWorkPriority,
+    traits, perks, unlocks, builds, weather, ailments, focusLabels,
     emptyMeta, create, advance, pick, chooseEvent, describeStory, bond, bondLabel, setOrder, unlock, finish, day, living, shelters, xpTarget,
     prepareTrails, campCrew, away, journeyOf, journeyQuote, sendJourney, recallJourney, describeJourney,
     buildings, protectedFood, floodLoss, hasLens, buildRestriction, signalStatus, lightSignal,
     modes, modeOf, endings, codeFor, seedFromCode, project, settlementReport, campSuggestion, rations, setRations,
-    modular, indoorTiles, indoorBeds, indoorFurniture, canPlace, removable, roomPlan, queueRoom, nearbyRoom,
-    expandSave, landmarks, landmarkPosition, gathering, materials, material, blueprint, prioritizeOrder, placementCells, queuePlacement,
-    walls, floors, heatedBeds, recipes, smeltable, setSmelt, species, activeAnimals, animalName, animalRestriction, orderAnimal,
-    tameCost, milkAmount, takeEffects };
+    modular, indoorTiles, indoorBeds, indoorFurniture, canPlace, removable, roomPlan, queueRoom, nearbyRoom, roomTemplates, roomCost,
+    expandSave, landmarks, mapSites, landmarkPosition, gathering, materials, material, blueprint, prioritizeOrder, placementCells, queuePlacement,
+    walls, floors, furniture, heatedBeds, recipes, smeltable, setSmelt, setCut, species, activeAnimals, animalName, animalRestriction, orderAnimal,
+    tameCost, milkAmount, takeEffects, landingPlan, queueStarter, pioneerKits, haulLabels, prioritizePile, animalHP };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Colony = api;
 })(globalThis);
