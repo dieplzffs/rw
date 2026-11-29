@@ -392,6 +392,9 @@ test('a miner earns three mining perks even when construction and woodcutting ar
   assert.equal(C.workPriority(restored.colonists[0], 'mine'), 1);
   assert.equal(C.workPriority(restored.colonists[0], 'wood'), 0);
   assert.equal(restored.tiles[tree].order, 'wood');
+  assert.equal(restored.stock.ironOre, 0);
+  assert.deepEqual(restored.piles, [{ pos: rock, key: 'ironOre', amount: 6 }]);
+  until(restored, meta, current => current.stock.ironOre === 6, 12);
   assert.equal(restored.stock.ironOre, 6);
 });
 
@@ -447,12 +450,39 @@ test('axe perks produce distinct work events and resolve their impact exactly on
     assert.deepEqual(C.takeEffects(state), []);
     if (expectedWork === null) {
       assert.equal(state.tiles[pos].type, 'stump');
-      assert.equal(state.stock.wood, perk === 'timberCache' ? 26 : 23);
+      assert.equal(state.stock.wood, 18);
+      assert.deepEqual(state.piles, [{ pos, key: 'wood', amount: perk === 'timberCache' ? 8 : 5 }]);
     } else {
       assert.equal(woodcutter.task.work, expectedWork);
       assert.equal(state.tiles[pos].type, 'tree');
       assert.equal(state.stock.wood, 18);
     }
+  }
+});
+
+test('a felled tree drops logs with or without a stockpile and the same logs are hauled after reload', () => {
+  for (const marked of [false, true]) {
+    const meta = Sim.emptyMeta(), state = Sim.create(42, meta, { scenario: 'pioneers' });
+    const map = Sim.forMap(state.mapVersion), camp = state.camp, pos = camp - map.W, yard = camp + map.W + 1;
+    const [worker, ...other] = state.colonists;
+    for (const person of other) person.dead = true;
+    state.tiles[pos].type = 'tree';
+    worker.pos = worker.from = camp;
+    if (marked) assert.equal(map.queuePlacement(state, [yard], 'stockpile'), 1);
+    map.setOrder(state, pos, 'wood');
+    worker.task = { job: 'wood', pos, path: [], work: 20 };
+    state.pause = false;
+    const wood = state.stock.wood;
+    assert.ok(map.advance(state, meta));
+    assert.equal(state.tiles[pos].type, 'stump');
+    assert.equal(state.stock.wood, wood);
+    assert.deepEqual(state.piles, [{ pos, key: 'wood', amount: 5 }]);
+    const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+    map.expandSave(restored);
+    until(restored, meta, live => live.stock.wood === wood + 5, 16);
+    const stored = marked ? yard : camp;
+    assert.deepEqual(map.stackAt(restored, stored), { pos: stored, key: 'wood', amount: 5 });
+    assert.deepEqual(restored.piles, []);
   }
 });
 
@@ -952,10 +982,14 @@ test('independent wall and furniture orders clear trees and finish a bedroom', (
     assert.equal(s.stock.wood, 18);
     assert.equal(C.indoorBeds(s).length, 0);
     s.pause = false;
-    until(s, meta, live => plan.every(({pos}) => !live.tiles[pos].order), 140);
+    const finish = (check, limit) => until(s, meta, live => {
+      if (live.event === 'traveler') assert.ok(C.chooseEvent(live, 1));
+      return check(live);
+    }, limit);
+    finish(live => plan.every(({pos}) => !live.tiles[pos].order), 140);
     assert.deepEqual(C.indoorBeds(s), plan.filter(cell => cell.type === 'bed').map(cell => cell.pos));
     for (const {pos, type} of plan) if (type === 'bed') assert.ok(C.setOrder(s, pos, 'floor'));
-    until(s, meta, live => plan.filter(cell => ['bed', 'floor'].includes(cell.type)).every(({pos}) => live.tiles[pos].floor), 70);
+    finish(live => plan.filter(cell => ['bed', 'floor'].includes(cell.type)).every(({pos}) => live.tiles[pos].floor), 70);
     assert.equal(C.shelters(s), 2);
   }
 });
@@ -1186,6 +1220,7 @@ test('ordinary rocks and slate cliffs from existing maps can be mined for stone 
   assert.equal(C.queuePlacement(saved, [cliff], 'mineArea'), 1);
   saved.pause = false;
   until(saved, meta, live => live.tiles[rock].type === 'grass' && live.tiles[cliff].type === 'grass');
+  until(saved, meta, live => live.stock.stone >= 6, 20);
   assert.equal(saved.stock.stone, 6);
   assert.deepEqual(C.findPath(saved, C.home, rock), [rock]);
   assert.deepEqual(C.findPath(saved, C.home, cliff), [cliff]);
