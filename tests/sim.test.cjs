@@ -114,23 +114,63 @@ test('a wall blueprint can be replaced by a door before construction', () => {
   assert.equal(state.tiles[wooded].afterCut, 'door');
 });
 
-test('all skill interruptions offer three distinct choices even with a saturated perk pool', () => {
+test('skill offers have three distinct choices even with a saturated perk pool', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const known = C.perks.map(p => p.id);
-  for (const person of s.colonists) person.perks = [...known];
+  for (const person of s.colonists) {
+    person.perks = [...known];
+    for (const skill of Object.values(person.skills)) skill.xp = C.xpTarget(skill.level) - 1;
+  }
   let offers = 0;
   play(s, meta, state => {
     if (!state.offers.length || state.offers[0].id === 3) return;
     offers++;
     const { id, job, cards } = state.offers[0];
     const person = state.colonists.find(c => c.id === id);
-    assert.equal(C.advance(s, meta), false);
     assert.equal(C.pick(s, 'unknown'), false);
     assert.equal(new Set(cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
     assert.ok(cards.every(id => C.perks.find(p => p.id === id).job === job));
     assert.ok(cards.every(id => person.perks.includes(id)));
   });
   assert.ok(offers > 0);
+});
+
+test('ordinary opening play has time to settle before the first skill offer', () => {
+  for (const seed of [0, 12, 42, 711, 712, 9934]) {
+    const meta = C.emptyMeta(), state = C.create(seed, meta, { scenario: 'pioneers' });
+    assert.ok(C.setOrder(state, C.home - C.W, 'hut'));
+    assert.ok(C.setOrder(state, C.home + C.W - 1, 'field'));
+    state.pause = false;
+    for (let tick = 0; tick < 66; tick++) assert.ok(C.advance(state, meta));
+    assert.ok(state.offers.length <= 1, 'seed ' + seed);
+  }
+});
+
+test('a pending perk allows time to advance and preserves further experience', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), person = state.colonists[0];
+  person.skills.forage = { level: 2, xp: C.xpTarget(2) };
+  state.offers.push({ id: person.id, job: 'forage', level: 2, cards: ['satchel', 'pack', 'trailfood'] });
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(state.tick, 1);
+  assert.equal(state.offers.length, 1);
+  assert.ok(C.pick(state, 'pack'));
+  assert.equal(person.skills.forage.level, 3);
+  assert.equal(person.skills.forage.xp, 0);
+  assert.equal(state.offers.length, 1);
+  assert.equal(state.offers[0].level, 3);
+});
+
+test('old saves keep their skill level, pending cards and fractional progress on the slower curve', () => {
+  const state = C.create(711), person = state.colonists[0];
+  delete state.skillCurve;
+  person.skills.wood = { level: 2, xp: 5 };
+  state.offers.push({ id: person.id, job: 'wood', level: 2, cards: ['grain', 'axeCrit', 'cleave'] });
+  C.expandSave(state);
+  assert.deepEqual(person.skills.wood, { level: 2, xp: C.xpTarget(2) / 2 });
+  assert.equal(state.offers.length, 1);
+  C.expandSave(state);
+  assert.deepEqual(person.skills.wood, { level: 2, xp: C.xpTarget(2) / 2 });
 });
 
 test('a miner earns three mining perks even when construction and woodcutting are queued', () => {
@@ -427,8 +467,7 @@ test('outing leaves the camp, restores in the encounter and brings loot home onc
   assert.deepEqual(s.trails.completed[0].loot, { wood: 9, food: 4 });
   assert.equal(C.campCrew(s).length, 3);
   assert.equal(C.sendJourney(s, 'landing', 0, 'quick'), false);
-  assert.equal(s.colonists[0].skills.forage.level, 2);
-  assert.ok(s.offers.some(offer => offer.job === 'forage' && offer.id === 0));
+  assert.equal(s.colonists[0].skills.forage.xp, 5);
 });
 
 test('scout preparation lowers risk and recalling before departure refunds provisions', () => {

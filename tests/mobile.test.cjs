@@ -42,7 +42,11 @@ const snapshot = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)),
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
 test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: 25000 }, async t => {
-  const page = await mobile(t);
+  const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
+  for (const person of state.colonists) {
+    for (const skill of Object.values(person.skills)) skill.xp = C.xpTarget(skill.level) - 1;
+  }
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
   assert.equal(await page.locator('.person').count(), 3);
   assert.deepEqual(await page.locator('#world').boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
   const dock = await page.locator('.dock').boundingBox();
@@ -63,7 +67,8 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   await tap(page, 'Скорость 1×');
   await tap(page, 'Скорость 2×');
   await tap(page, 'Запустить время');
-  await page.getByRole('heading', { name: 'Новый уровень' }).waitFor({ timeout: 16000 });
+  await page.locator('#perk-queue').tap({ timeout: 16000 });
+  await page.getByRole('heading', { name: 'Новый уровень' }).waitFor();
   assert.equal(await page.locator('#sheet-body .action').count(), 3);
   const offered = (await snapshot(page)).state.offers[0];
   await page.locator('#sheet-body .action').first().tap();
@@ -678,7 +683,7 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
   const state = C.create(711), miner = state.colonists[1], rock = C.home + 1;
   state.colonists[0].dead = state.colonists[2].dead = true;
   miner.pos = miner.from = C.home;
-  miner.skills.mine.xp = 4;
+  miner.skills.mine.xp = C.xpTarget(1) - 1;
   state.tiles[rock].type = 'copperVein';
   assert.ok(C.setOrder(state, rock, 'mineCopper'));
   const page = await mobile(t, { state, meta: C.emptyMeta() });
@@ -692,11 +697,16 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
   await tap(page, 'Работы');
   assert.equal(await high.getAttribute('aria-pressed'), 'true');
   assert.equal((await snapshot(page)).state.colonists[1].work.wood, 0);
-  await tap(page, 'Закрыть');
   await tap(page, 'Скорость 1×');
   await tap(page, 'Скорость 2×');
   await tap(page, 'Запустить время');
+  await page.locator('#perk-queue').waitFor();
+  assert.ok(await high.isVisible());
+  assert.equal(await page.locator('#sheet').evaluate(dialog => dialog.matches(':modal')), false);
+  const hour = await page.locator('#hour').textContent();
+  await page.locator('#perk-queue').tap();
   await page.getByText('Добыча · уровень 2').waitFor();
+  await page.waitForFunction(previous => document.querySelector('#hour').textContent !== previous, hour);
   const offer = (await snapshot(page)).state.offers[0];
   assert.equal(offer.id, miner.id);
   assert.equal(offer.job, 'mine');
