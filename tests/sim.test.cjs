@@ -1048,6 +1048,35 @@ test('wildlife can be hunted after a reload and a tamed goat produces milk', () 
   });
 });
 
+test('small game hunts stage a windup and impact before leaving exactly one haul', () => {
+  for (const kind of ['rabbit', 'deer', 'goat']) {
+    const meta = C.emptyMeta(), state = C.create(711, meta);
+    const hunter = state.colonists[0], animal = state.animals.find(entry => entry.kind === kind);
+    state.animals = [animal];
+    for (const other of state.colonists.slice(1)) other.dead = true;
+    hunter.pos = C.home;
+    animal.pos = animal.from = animal.origin = C.home + 1;
+    assert.ok(C.orderAnimal(state, animal.id, 'hunt'));
+    hunter.task = { job: 'hunt', animal: animal.id, pos: animal.pos, path: [], work: 0 };
+    state.pause = false;
+    const events = [], food = state.stock.food;
+    while (animal.returnAt === undefined && state.tick < 12) {
+      assert.ok(C.advance(state, meta));
+      events.push(...C.takeEffects(state).map(event => ({ ...event, tick: state.tick })));
+    }
+    const windups = events.filter(event => event.kind === 'windup');
+    const hits = events.filter(event => event.kind === 'meleeHit');
+    assert.equal(windups.length, 1, kind);
+    assert.equal(hits.length, 1, kind);
+    assert.ok(windups[0].tick < hits[0].tick, kind);
+    assert.equal(hits[0].actor, animal.id);
+    assert.equal(hits[0].attacker, hunter.id);
+    assert.equal(hits[0].fallen.kind, kind);
+    assert.equal(state.stock.food, food);
+    assert.deepEqual(state.piles, [{ pos: animal.pos, key: 'food', amount: C.species[kind].food }]);
+  }
+});
+
 test('hunting a boar stages strikes and its loot becomes usable only after hauling', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const hunter = s.colonists[0], boar = s.animals.find(animal => animal.kind === 'boar');

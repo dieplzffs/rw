@@ -884,6 +884,35 @@ test('a double portion draws a readable perk callout on the mobile map', async t
   assert.equal((await snapshot(page)).state.meals, 2);
 });
 
+test('a rabbit hunt draws the combat windup and strike with a short fall', async t => {
+  const state = C.create(711), hunter = state.colonists[0];
+  const rabbit = state.animals.find(animal => animal.kind === 'rabbit');
+  hunter.pos = hunter.from = C.home;
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  rabbit.pos = rabbit.from = rabbit.origin = C.home + 1;
+  assert.ok(C.orderAnimal(state, rabbit.id, 'hunt'));
+  hunter.task = { job: 'hunt', pos: rabbit.pos, animal: rabbit.id, path: [], work: 0 };
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await page.evaluate(() => {
+    const render = ColonyArt.render, arcs = new Set();
+    const context = document.getElementById('world').getContext('2d');
+    const arc = context.arc.bind(context);
+    context.arc = (x, y, radius, ...args) => {
+      if (radius === 11) arcs.add(context.lineWidth);
+      arc(x, y, radius, ...args);
+    };
+    window.huntAnimations = { arcs, fallen: false };
+    ColonyArt.render = (canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest) => {
+      render(canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest);
+      if (effects.some(event => event.fallen?.kind === 'rabbit')) window.huntAnimations.fallen = true;
+    };
+  });
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(() => window.huntAnimations.fallen && window.huntAnimations.arcs.has(1.5) && window.huntAnimations.arcs.has(3));
+  await tap(page, 'Пауза');
+  assert.ok((await snapshot(page)).state.animals.find(animal => animal.id === rabbit.id).returnAt);
+});
+
 test('touch can mark a stockpile, hunt a boar and show combat and delivery on the map', async t => {
   const state = C.create(711), hunter = state.colonists[0];
   const boar = state.animals.find(animal => animal.kind === 'boar');
