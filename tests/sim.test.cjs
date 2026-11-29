@@ -486,6 +486,54 @@ test('a felled tree drops logs with or without a stockpile and the same logs are
   }
 });
 
+test('clearing an area removes wild plants and leaves the ground available for building', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  worker.pos = worker.from = C.home;
+  assert.ok(C.setWorkPriority(state, worker.id, 'haul', 0));
+  state.stock.wood = 50;
+  const tree = C.home - 2 * C.W, bush = tree + 1, herbs = tree + 2, reeds = tree + 3, water = tree + 4, crops = tree + 5;
+  for (const [pos, type] of [[tree, 'tree'], [bush, 'grass'], [herbs, 'wildHerbs'], [reeds, 'reeds'], [water, 'water'], [crops, 'field']]) {
+    state.tiles[pos] = { type, variant: 5 };
+    state.tiles[pos + C.W].type = 'grass';
+  }
+  assert.equal(C.queuePlacement(state, [tree, bush, herbs, reeds, water, crops, bush], 'clearArea'), 4);
+  assert.deepEqual([tree, bush, herbs, reeds].map(pos => state.tiles[pos].order), ['wood', 'clearPlants', 'clearPlants', 'clearPlants']);
+  state.pause = false;
+  until(state, meta, live => [tree, bush, herbs, reeds].every(pos => !live.tiles[pos].order), 32);
+  assert.equal(state.tiles[tree].type, 'stump');
+  assert.ok([bush, herbs, reeds].every(pos => state.tiles[pos].type === 'grass' && !C.berryBush(state.tiles[pos])));
+  assert.equal(state.tiles[water].type, 'water');
+  assert.equal(state.tiles[crops].type, 'field');
+  assert.deepEqual(state.piles.map(({ pos, key, amount }) => [pos, key, amount]).sort((a, b) => a[0] - b[0]),
+    [[tree, 'wood', 5], [bush, 'food', 3], [herbs, 'meds', 2]]);
+  assert.equal(C.queuePlacement(state, [tree, bush, herbs, reeds], 'wall'), 4);
+});
+
+test('a kitchen blueprint clears both plant-covered cells and cancellation releases both orders', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const anchor = C.home - C.W, wing = anchor + 1, bed = anchor - 1;
+  state.tiles[anchor].type = 'tree';
+  state.tiles[wing].type = 'wildHerbs';
+  state.tiles[bed].type = 'reeds';
+  assert.ok(C.setOrder(state, anchor, 'wood'));
+  assert.ok(C.setOrder(state, wing, 'clearPlants'));
+  assert.ok(C.setOrder(state, anchor, 'kitchen'));
+  assert.deepEqual(C.kitchenCells(state, anchor), [anchor, wing]);
+  assert.equal(C.blueprint(state.tiles[anchor]), 'kitchen');
+  assert.equal(state.tiles[wing].order, 'clearPlants');
+  assert.ok(C.setOrder(state, wing, null));
+  assert.deepEqual(C.kitchenCells(state, anchor), [anchor]);
+  assert.ok([anchor, wing].every(pos => !state.tiles[pos].order));
+  assert.ok(C.setOrder(state, anchor, 'kitchen'));
+  assert.ok(C.setOrder(state, bed, 'sleepSpot'));
+  state.pause = false;
+  until(state, meta, live => live.tiles[anchor].type === 'kitchen' && live.tiles[bed].type === 'sleepSpot', 38);
+  assert.equal(state.tiles[wing].type, 'kitchenPart');
+  assert.equal(state.tiles[wing].order, undefined);
+});
+
 test('a trained cook leaves two physical meals and a diner can carry one to the kitchen across a reload', () => {
   const state = C.create(711), cook = state.colonists[0];
   const pos = C.home - C.W;

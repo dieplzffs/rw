@@ -1005,6 +1005,24 @@ test('the material inventory opens the wildlife directory and marks a hunt, an o
   assert.equal((await snapshot(page)).state.tiles[rock].order, 'mineRock');
 });
 
+test('a phone player can clear a berry bush through Orders and cut wild herbs from their cell', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const bush = C.home - C.W, herbs = bush + 1;
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  state.tiles[herbs] = { type: 'wildHerbs', variant: 0 };
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Приказы');
+  await tap(page, 'Срезать растения');
+  await page.touchscreen.tap(195, 386);
+  assert.equal((await snapshot(page)).state.tiles[bush].order, 'clearPlants');
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(231, 386);
+  await page.getByRole('heading', { name: 'Дикие травы' }).waitFor();
+  await tap(page, 'Срезать растение');
+  assert.equal((await snapshot(page)).state.tiles[herbs].order, 'clearPlants');
+});
+
 test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   const builder = state.colonists.find(person => person.job === 'build');
