@@ -451,12 +451,13 @@ test('a player can recover the lens, build the tower, call for help and finish e
   await tap(page, 'Запустить время');
 
   const sheet = page.locator('dialog[open]');
+  const eventSheet = page.locator('dialog[data-panel=event][open]');
   async function advanceUntil(check) {
     for (let step = 0; step < 26; step++) {
       await page.clock.runFor(640);
       const live = (await snapshot(page)).state;
       if (live.result) { assert.ok(check(live)); return live; }
-      if (await sheet.isVisible()) await sheet.locator('.action:not(:disabled)').first().tap();
+      if (await eventSheet.isVisible()) await eventSheet.locator('.action:not(:disabled)').first().tap();
       if (check((await snapshot(page)).state) && !(await sheet.isVisible())) return (await snapshot(page)).state;
     }
     assert.fail('expedition did not reach the next objective');
@@ -764,6 +765,13 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
 test('graphics swaps the live world and portraits without resetting the colony', async t => {
   const state = C.create(711);
   const page = await mobile(t, { state, meta: C.emptyMeta() });
+  const previews = await page.evaluate(() => [...Object.keys(Colony.builds), ...Object.keys(Colony.roomTemplates)].map(type => {
+    const canvas = ColonyArt.buildThumb(type);
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    return { image: canvas.toDataURL(), visible: data.some((value, index) => index % 4 === 3 && value > 0) };
+  }));
+  assert.ok(previews.every(preview => preview.visible));
+  assert.equal(new Set(previews.map(preview => preview.image)).size, previews.length);
   const world = page.locator('#world');
   const raster = () => world.evaluate(canvas => {
     const { data } = canvas.getContext('2d').getImageData(20, 120, 30, 30);
@@ -794,7 +802,7 @@ test('graphics swaps the live world and portraits without resetting the colony',
   assert.equal(await page.locator('.game').getAttribute('data-graphics'), 'ink');
   await tap(page, 'Меню');
   await tap(page, /^Графика/);
-  await tap(page, /^Пиксели/);
+  await tap(page, /^Долина/);
   assert.equal(await page.locator('.game').getAttribute('data-graphics'), 'pixel');
 });
 
