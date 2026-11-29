@@ -214,8 +214,8 @@ test('full-screen map keeps the roster, objective and hidden HUD accessible', as
   await tap(page, 'Закрыть');
 
   await tap(page, 'Время и цель экспедиции');
-  await page.getByRole('heading', { name: 'До оттепели' }).waitFor();
-  assert.match(await page.locator('#sheet-body').innerText(), /14 дней/);
+  await page.getByRole('heading', { name: 'Экспедиция' }).waitFor();
+  assert.match(await page.locator('#sheet-body').innerText(), /Путь к эвакуации/);
   await tap(page, 'Закрыть');
 
   await tap(page, 'Скрыть интерфейс');
@@ -819,7 +819,32 @@ test('the map overview leaves smooth fog beyond the playable tiles in snowy weat
   assert.ok(inside > 16, 'playable terrain remains visible');
 });
 
-test('a player can recover the lens, build the tower, call for help and finish early', { timeout: 45000 }, async t => {
+test('an old thaw save opens on day 15 and can continue past it', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  state.tick = 14 * C.DAY;
+  state.weather = 'cold';
+  state.result = { ending: 'thaw', won: true, survived: 14, embers: 8 };
+  state.stock.food = 60;
+  state.speed = 3;
+  meta.embers = 8;
+  const page = await mobile(t, { state, meta });
+  assert.equal(await page.locator('#day').textContent(), 'День 15');
+  assert.equal(await page.locator('#sheet').isVisible(), false);
+  const clockStart = new Date('2025-01-01T00:00:00Z');
+  await page.clock.install({ time: clockStart });
+  await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+  await tap(page, 'Запустить время');
+  await page.clock.runFor(8500);
+  assert.equal(await page.locator('#day').textContent(), 'День 16');
+  await page.reload();
+  assert.equal(await page.locator('#day').textContent(), 'День 16');
+  const resumed = await snapshot(page);
+  assert.equal(resumed.state.result, null);
+  assert.equal(resumed.state.seed, state.seed);
+  assert.equal(resumed.meta.embers, 8);
+});
+
+test('a player can recover the lens, build the tower and choose to evacuate after help arrives', { timeout: 45000 }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 7 * C.DAY + 8;
   state.speed = 3;
@@ -855,11 +880,13 @@ test('a player can recover the lens, build the tower, call for help and finish e
   await advanceUntil(live => C.buildings(live, 'beacon') > 0 && !C.signalStatus(live).reason);
   await tap(page, 'Время и цель экспедиции');
   await tap(page, /^Зажечь сигнальный огонь/);
-  const ending = await advanceUntil(live => live.result !== null);
-  assert.equal(ending.result.ending, 'rescue');
-  assert.ok(ending.result.survived < C.LAST_DAY);
+  const arrived = await advanceUntil(live => C.signalStatus(live).arrived);
+  assert.equal(arrived.result, null);
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Эвакуироваться/);
   await page.getByRole('heading', { name: 'Помощь пришла' }).waitFor();
   const progress = await snapshot(page);
+  assert.equal(progress.state.result.ending, 'rescue');
   assert.equal(progress.meta.history[0].ending, 'rescue');
   assert.equal(progress.meta.history[0].trail[0].site, 'ridge');
 });

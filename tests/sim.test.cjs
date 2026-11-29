@@ -4,9 +4,10 @@ const Sim = require('../Colony/Web/sim.js');
 const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
 const T = require('../Colony/Web/trail.js');
 
-function play(s, meta, observe = () => {}) {
+function play(s, meta, observe = () => {}, days = C.WINTER_DAYS) {
   s.pause = false;
-  for (let steps = 0; !s.result && steps < 1200; steps++) {
+  const target = days * C.DAY;
+  for (let steps = 0; !s.result && s.tick < target && steps < target * 2; steps++) {
     observe(s);
     if (s.offers.length) {
       assert.equal(new Set(s.offers[0].cards).size, 3);
@@ -14,7 +15,7 @@ function play(s, meta, observe = () => {}) {
     } else if (s.event) assert.ok(C.chooseEvent(s, 0) || C.chooseEvent(s, 1));
     else assert.ok(C.advance(s, meta));
   }
-  assert.ok(s.result, 'the run reaches an outcome');
+  assert.ok(s.result || s.tick >= target, 'the run reaches the checkpoint or ends');
   return s;
 }
 
@@ -682,22 +683,71 @@ test('preparing shelter and food works across varied terrain', () => {
       assert.ok(Object.values(colony.stock).every(amount => amount >= 0));
       assert.ok(C.living(colony).every(c => !['water', 'tree', 'rock'].includes(colony.tiles[c.pos].type)));
     });
-    assert.equal(s.result.won, true, 'seed ' + seed);
+    assert.equal(s.result, null, 'seed ' + seed);
     assert.equal(C.living(s).length, 4);
-    assert.equal(s.result.survived, 14);
-    assert.equal(meta.runs, 1);
+    assert.equal(C.day(s), 15);
+    assert.equal(s.weather, 'clear');
+    assert.equal(meta.runs, 0);
   }
 });
 
-test('a live, unprepared expedition can lose to the final cold spell', () => {
+test('a live, unprepared expedition can lose during the first winter', () => {
   const meta = C.emptyMeta(), s = C.create(1, meta, { scenario: 'pioneers' });
   play(s, meta, current => {
     if (current.event && current.event !== 'traveler') C.chooseEvent(current, 1);
   });
   assert.equal(s.result.won, false);
-  assert.ok(s.result.survived >= 10 && s.result.survived < C.LAST_DAY);
+  assert.ok(s.result.survived >= 10 && s.result.survived < C.WINTER_DAYS);
   assert.equal(C.living(s).length, 0);
   assert.ok(meta.embers > 0);
+});
+
+test('weather and survival continue through multiple winters without a day limit', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const weather = new Map();
+  s.tick = 14 * C.DAY - 1;
+  s.weather = 'cold';
+  play(s, meta, current => {
+    current.stock.food = 64;
+    current.stock.wood = 32;
+    if (current.tick % C.DAY === 0) weather.set(C.day(current), current.weather);
+  }, 43);
+  assert.equal(s.result, null);
+  assert.equal(meta.runs, 0);
+  assert.equal(C.day(s), 44);
+  assert.equal(weather.get(15), 'clear');
+  assert.equal(weather.get(32), 'cold');
+  assert.equal(weather.get(42), 'cold');
+  assert.equal(weather.get(43), 'clear');
+  assert.deepEqual(C.settlementReport(s).outlook.map(entry => entry.day), [44, 45, 46, 47]);
+  assert.equal(C.settlementReport(s).nextCold, 60);
+  assert.ok(C.finish(s, meta, false, true));
+  assert.equal(s.result.survived, 43);
+  assert.equal(meta.best, 43);
+});
+
+test('an old thaw victory resumes the saved colony and keeps its reward credit on reload', () => {
+  const meta = C.emptyMeta(), old = C.create(711, meta);
+  old.tick = 14 * C.DAY;
+  old.weather = 'cold';
+  old.result = { ending: 'thaw', won: true, survived: 14, embers: 8 };
+  meta.embers = 8;
+  const saved = Sim.unpackState(Sim.packState(old));
+  C.expandSave(saved);
+  assert.equal(saved.result, null);
+  assert.equal(C.day(saved), 15);
+  assert.equal(saved.weather, 'clear');
+  assert.deepEqual(saved.colonists, old.colonists);
+  assert.deepEqual(saved.stock, old.stock);
+  const resumed = Sim.unpackState(Sim.packState(saved));
+  C.expandSave(resumed);
+  resumed.pause = false;
+  assert.ok(C.advance(resumed, meta));
+  assert.ok(C.finish(resumed, meta, false, true));
+  assert.equal(resumed.result.embers, 0);
+  assert.equal(meta.embers, 8);
+  C.expandSave(resumed);
+  assert.equal(resumed.result.ending, 'retreat');
 });
 
 test('a personal story survives reload and changes trust, mood and supplies once', () => {
@@ -866,7 +916,7 @@ test('herb garden refills medicine and awards healer experience', () => {
   assert.ok(s.tiles[pos].ready > s.tick);
 });
 
-test('the signal tower requires a recovered lens and rescue waits one day', () => {
+test('the signal tower requires a lens and rescue is optional after the first winter', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const position = C.home - C.W;
   assert.match(C.buildRestriction(s, 'beacon'), /линза/);
@@ -877,16 +927,20 @@ test('the signal tower requires a recovered lens and rescue waits one day', () =
   s.tiles[position].type = 'beacon';
   delete s.tiles[position].order;
   assert.equal(C.lightSignal(s), false);
-  s.tick = 8 * C.DAY;
+  s.tick = 15 * C.DAY;
   s.stock.food = 50;
   assert.ok(C.lightSignal(s));
   assert.equal(s.stock.wood, 10);
   assert.equal(C.sendJourney(s, 'grove', 1, 'quick'), false);
-  assert.equal(s.result, null);
+  assert.equal(C.evacuate(s, meta), false);
   s.pause = false;
-  until(s, meta, current => current.result !== null);
+  until(s, meta, current => C.signalStatus(current).arrived);
+  assert.equal(s.result, null);
+  assert.equal(meta.runs, 0);
+  assert.ok(C.advance(s, meta));
+  assert.ok(C.evacuate(s, meta));
   assert.equal(s.result.ending, 'rescue');
-  assert.equal(s.result.survived, 9);
+  assert.equal(s.result.survived, 16);
   assert.equal(meta.wins, 1);
   assert.equal(meta.rescues, 1);
   assert.equal(meta.history[0].ending, 'rescue');
