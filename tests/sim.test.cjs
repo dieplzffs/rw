@@ -983,6 +983,7 @@ test('hunting a boar stages strikes and its loot becomes usable only after hauli
   until(resumed, meta, () => !resumedHunter.carry);
   assert.equal(resumedHunter.pos, yard);
   assert.equal(resumed.stock.food, 24);
+  assert.deepEqual(C.stackAt(resumed, yard), { pos: yard, key: 'food', amount: 8 });
   assert.equal(resumed.piles[0].amount, 8);
 });
 
@@ -1005,6 +1006,78 @@ test('removing a storage zone reroutes a loaded worker to camp without losing th
   assert.equal(s.stock.stone, before + 7);
   assert.equal(worker.pos, C.home);
   assert.deepEqual(s.piles, []);
+  assert.deepEqual(C.stackAt(s, C.home), { pos: C.home, key: 'stone', amount: 7 });
+});
+
+test('carriers split capped stacks and deliver different materials to separate cells', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const [woodCarrier, stoneCarrier, builder] = s.colonists;
+  const yard = C.home - C.W, second = C.home + 1, third = C.home - 1;
+  s.piles.push({ pos: yard, key: 'wood', amount: 73 });
+  assert.equal(C.queuePlacement(s, [yard, second, third], 'stockpile'), 3);
+  woodCarrier.pos = stoneCarrier.pos = C.home;
+  woodCarrier.carry = { key: 'wood', amount: 8 };
+  stoneCarrier.carry = { key: 'stone', amount: 7 };
+  builder.dead = true;
+  s.pause = false;
+  until(s, meta, () => !woodCarrier.carry && !stoneCarrier.carry, 12);
+  assert.equal(C.stackAt(s, yard).amount, 75);
+  assert.equal(new Set(s.stacks.map(stack => stack.pos)).size, 3);
+  assert.deepEqual(s.stacks.filter(stack => stack.key === 'wood').map(stack => stack.amount).sort((a, b) => a - b), [6, 75]);
+  assert.equal(s.stacks.find(stack => stack.key === 'stone').amount, 7);
+  assert.equal(s.stock.wood, 18 + 81);
+  assert.equal(s.stock.stone, 7);
+  assert.deepEqual(s.piles, []);
+  const saved = JSON.parse(JSON.stringify(s));
+  C.expandSave(saved);
+  assert.deepEqual(saved.stacks, s.stacks);
+  const wall = C.home + C.W - 1;
+  assert.ok(C.setOrder(s, wall, 'wall'));
+  woodCarrier.task = { job: 'build', pos: wall, path: [], work: 0, project: 'wall' };
+  assert.ok(C.advance(s, meta));
+  assert.equal(C.stackAt(s, yard).amount, 73);
+  assert.equal(s.stock.wood, 18 + 79);
+});
+
+test('a full or incompatible stockpile leaves loose cargo in place and freeing a cell resumes hauling', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const [worker, second, third] = s.colonists;
+  second.dead = third.dead = true;
+  worker.pos = C.home;
+  const yard = C.home - C.W, source = C.home + 1, newCell = C.home - 1;
+  s.piles.push({ pos: yard, key: 'wood', amount: 75 }, { pos: source, key: 'stone', amount: 7 });
+  assert.equal(C.queuePlacement(s, [yard], 'stockpile'), 1);
+  s.pause = false;
+  for (let i = 0; i < 3; i++) assert.ok(C.advance(s, meta));
+  assert.equal(worker.carry, undefined);
+  assert.equal(s.stock.stone, 0);
+  assert.deepEqual(s.piles, [{ pos: source, key: 'stone', amount: 7 }]);
+  assert.equal(C.queuePlacement(s, [newCell], 'stockpile'), 1);
+  worker.task = null;
+  until(s, meta, () => s.stock.stone === 7, 8);
+  assert.deepEqual(C.stackAt(s, newCell), { pos: newCell, key: 'stone', amount: 7 });
+  assert.equal(C.queuePlacement(s, [newCell], 'removeStockpile'), 1);
+  assert.equal(C.stackAt(s, newCell), undefined);
+  assert.equal(s.stock.stone, 0);
+  assert.deepEqual(s.piles, [{ pos: newCell, key: 'stone', amount: 7 }]);
+});
+
+test('legacy piles split by type and stack limit without changing existing usable stock', () => {
+  const state = C.create(711);
+  const stock = { ...state.stock };
+  delete state.storageVersion;
+  state.piles = [
+    { pos: C.home + 1, key: 'wood', amount: 80 },
+    { pos: C.home + 1, key: 'meds', amount: 30 }
+  ];
+  C.expandSave(state);
+  assert.equal(new Set(state.piles.map(pile => pile.pos)).size, state.piles.length);
+  assert.ok(state.piles.every(pile => pile.amount <= C.stackLimit(pile.key)));
+  for (const [key, total] of [['wood', 80], ['meds', 30]]) {
+    assert.equal(state.piles.filter(pile => pile.key === key).reduce((sum, pile) => sum + pile.amount, 0), total);
+  }
+  assert.deepEqual(state.stock, stock);
+  assert.deepEqual(state.stacks, []);
 });
 
 test('an injured hunter retreats and leaves the wounded boar without dropping loot', () => {

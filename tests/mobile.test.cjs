@@ -697,6 +697,14 @@ test('touch can mark a stockpile, hunt a boar and show combat and delivery on th
   await tap(page, 'Запустить время');
   await page.waitForFunction(() => window.haulLabels.has('−4') && window.haulLabels.has('−8') &&
     window.haulLabels.has('+8 пищи'), undefined, { timeout: 12500 });
+  await page.locator('#play').tap();
+  const stored = (await snapshot(page)).state.stacks.find(stack => stack.pos === C.home - C.W);
+  assert.equal(stored.key, 'food');
+  assert.ok(stored.amount > 0);
+  await page.locator('#center').tap();
+  await page.touchscreen.tap(195, 386);
+  await page.getByText('Хранится в ячейке').waitFor();
+  await page.getByText(stored.amount + ' / 75 пищи', { exact: true }).waitFor();
 });
 
 test('tapping a marked boar leaves combat moving and refreshes its card', async t => {
