@@ -256,6 +256,86 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   assert.equal((await snapshot(page)).state.seed, saved.state.seed);
 });
 
+test('keyboard construction controls cancel orders and back out of tools', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const wall = C.home - C.W, floor = wall + 1, tree = wall - C.W;
+  Object.assign(state.tiles[wall], { order: 'wall', delivered: 2, buildWork: 1 });
+  Object.assign(state.tiles[floor], { type: 'grass', floor: true, floorKind: 'floor' });
+  Object.assign(state.tiles[tree], { type: 'tree', order: 'wood' });
+  state.stock.wood -= 2;
+  const page = await mobile(t, { state, meta });
+  const press = key => page.keyboard.press(key);
+  await press('KeyB');
+  assert.ok(await page.locator('#build-palette').isVisible());
+  await press('Escape');
+  assert.equal(await page.locator('#build-palette').isVisible(), false);
+  await press('F1');
+  await page.getByRole('heading', { name: 'Назначение работ' }).waitFor();
+  await press('Escape');
+
+  await press('KeyC');
+  await page.getByText(/^Отмена чертежей и работ/).waitFor();
+  await page.touchscreen.tap(195, 350);
+  await page.getByText('Отменено · 1').waitFor();
+  assert.equal((await snapshot(page)).state.tiles[tree].order, undefined);
+  await page.mouse.move(195, 386);
+  await page.mouse.down();
+  await page.mouse.move(231, 386);
+  await press('Escape');
+  await page.mouse.up();
+  assert.equal(await page.locator('#map-tip').isVisible(), false);
+  assert.equal((await snapshot(page)).state.tiles[wall].order, 'wall');
+
+  await page.touchscreen.tap(195, 386);
+  await page.getByText('В очереди · Деревянная стена').waitFor();
+  await press('KeyC');
+  const cancelled = (await snapshot(page)).state;
+  assert.equal(cancelled.tiles[wall].order, undefined);
+  assert.equal(cancelled.stock.wood, state.stock.wood + 2);
+  await press('KeyX');
+  await page.getByText(/^Разобрать ·/).waitFor();
+  await page.touchscreen.tap(231, 386);
+  assert.equal((await snapshot(page)).state.tiles[floor].order, 'dismantle');
+  await page.mouse.click(231, 386, { button: 'right' });
+  assert.equal(await page.locator('#map-tip').isVisible(), false);
+});
+
+test('camera and time shortcuts respect map-code text entry', async t => {
+  const page = await mobile(t);
+  const press = key => page.keyboard.press(key);
+  await page.evaluate(() => {
+    const draw = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      window.cameraX = view.x;
+      draw(canvas, state, view, ...args);
+    };
+  });
+  await page.waitForFunction(() => Number.isFinite(window.cameraX));
+  const startX = await page.evaluate(() => window.cameraX);
+  await page.keyboard.down('KeyD');
+  await page.waitForFunction(start => window.cameraX < start - 10, startX);
+  await page.keyboard.up('KeyD');
+  await press('Home');
+  await page.waitForFunction(start => window.cameraX === start, startX);
+
+  await press('Escape');
+  await tap(page, /^Настроить первый забег/);
+  const input = page.getByRole('textbox', { name: 'Код карты' });
+  await input.focus();
+  for (const key of ['KeyC', 'KeyX', 'KeyB', 'Digit3', 'Space']) await press(key);
+  assert.equal(await input.inputValue(), 'cxb3 ');
+  assert.equal((await snapshot(page)).state.speed, 1);
+  assert.ok((await snapshot(page)).state.pause);
+  await press('Escape');
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+
+  await press('Digit2');
+  assert.equal((await snapshot(page)).state.speed, 2);
+  await page.getByRole('button', { name: 'Пауза' }).waitFor();
+  await press('Space');
+  assert.ok((await snapshot(page)).state.pause);
+});
+
 test('a pending event restores and prevents an unaffordable trade', async t => {
   const meta = C.emptyMeta();
   const state = C.create(711, meta);
@@ -264,6 +344,9 @@ test('a pending event restores and prevents an unaffordable trade', async t => {
   state.stock.wood = 9;
   const page = await mobile(t, { state, meta });
   await page.getByRole('heading', { name: 'Меняла у костра' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('KeyC');
+  assert.ok(await page.getByRole('heading', { name: 'Меняла у костра' }).isVisible());
   assert.ok(await page.getByRole('button', { name: 'Отдать 10 древесины' }).isDisabled());
   await tap(page, 'Оставить дрова');
   assert.equal(await page.locator('dialog[open]').count(), 0);
