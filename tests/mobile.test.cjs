@@ -192,7 +192,7 @@ test('menu restart requires confirmation and keeps the same map, unlocks and set
   const state = C.create(1234, meta, { scenario: 'pioneers', profession: 'medic', kit: 'builder' });
   state.tick = C.DAY * 3;
   state.stock.wood = 3;
-  const settings = { sound: false, graphics: 'ink' };
+  const settings = { sound: false, music: true, graphics: 'ink' };
   const page = await mobile(t, { state, meta, settings });
   await tap(page, 'Меню');
   await tap(page, /^Перезапустить забег/);
@@ -364,6 +364,45 @@ test('sound is opt-in and its preference survives reloading the app', async t =>
   await tap(page, 'Меню');
   await tap(page, /^Звук включён/);
   assert.equal((await snapshot(page)).settings.sound, false);
+});
+
+test('music and combat effects play independently and save their settings', async t => {
+  const state = C.create(711), hunter = state.colonists[0];
+  const boar = state.animals.find(animal => animal.kind === 'boar');
+  hunter.pos = hunter.from = C.home;
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  state.tiles[C.home + 1].type = 'grass';
+  boar.pos = boar.from = boar.origin = C.home + 1;
+  assert.ok(C.orderAnimal(state, boar.id, 'hunt'));
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await page.addInitScript(() => {
+    const Audio = window.AudioContext;
+    window.heard = { notes: 0, samples: 0 };
+    window.AudioContext = class extends Audio {
+      constructor(...args) {
+        super(...args);
+        window.heard.context = this;
+      }
+      createOscillator() { window.heard.notes++; return super.createOscillator(); }
+      createBufferSource() { window.heard.samples++; return super.createBufferSource(); }
+    };
+  });
+  await page.reload();
+  await tap(page, 'Меню');
+  await tap(page, /^Музыка выключена/);
+  await page.waitForFunction(() => window.heard.notes > 0 && window.heard.context?.state === 'running');
+  assert.deepEqual((await snapshot(page)).settings, { sound: false, music: true, graphics: 'pixel' });
+  await page.reload();
+  await tap(page, 'Меню');
+  await page.getByRole('button', { name: /^Музыка включена/ }).waitFor();
+  await tap(page, /^Звук выключен/);
+  await tap(page, /^Музыка включена/);
+  assert.deepEqual((await snapshot(page)).settings, { sound: true, music: false, graphics: 'pixel' });
+  assert.equal(await page.evaluate(() => window.heard.context.state), 'running');
+  const ambient = await page.evaluate(() => window.heard.samples);
+  await tap(page, 'Закрыть');
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(previous => window.heard.samples > previous, ambient);
 });
 
 test('bundled local files restore an older native save without network access', async t => {
