@@ -9,6 +9,7 @@ const C = require('../Colony/Web/sim.js');
 
 const key = 'amber-hollow-v1';
 const server = preview();
+const fixture = { state: C.create(711, C.emptyMeta(), { scenario: 'pioneers' }), meta: C.emptyMeta() };
 let browser, url;
 before(async () => {
   server.listen(0, '127.0.0.1');
@@ -21,7 +22,7 @@ after(async () => {
   server.close();
 });
 
-async function mobile(t, saved) {
+async function mobile(t, saved = fixture) {
   const { defaultBrowserType, ...device } = devices['iPhone 13'];
   const context = await browser.newContext({ ...device, viewport: { width: 390, height: 844 } });
   t.after(() => context.close());
@@ -40,6 +41,19 @@ async function mobile(t, saved) {
 }
 const snapshot = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
+
+test('a fresh install generates and saves its own map before the first move', async t => {
+  const first = await mobile(t, null), second = await mobile(t, null);
+  const a = (await snapshot(first)).state, b = (await snapshot(second)).state;
+  assert.equal(a.tick, 0);
+  assert.equal(b.tick, 0);
+  assert.notEqual(a.seed, b.seed);
+  assert.notDeepEqual(a.tiles.map(tile => tile.type), b.tiles.map(tile => tile.type));
+  await first.reload();
+  const restored = (await snapshot(first)).state;
+  assert.equal(restored.seed, a.seed);
+  assert.deepEqual(restored.tiles, a.tiles);
+});
 
 test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: 25000 }, async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
@@ -201,12 +215,14 @@ test('loss screen, meta unlock and a new expedition with different supplies', as
   await tap(page, 'Подготовить экспедицию');
   await tap(page, /^Брошенный обоз/);
   await tap(page, 'Разжечь огонь');
-  assert.deepEqual((await snapshot(page)).state.stock,
+  const next = (await snapshot(page)).state;
+  assert.notEqual(next.seed, state.seed);
+  assert.deepEqual(next.stock,
     { wood: 28, food: 10, meds: 4, stone: 0, copperOre: 0, ironOre: 0, copper: 0, iron: 0, blocks: 0 });
   assert.equal(await page.locator('#day').innerText(), 'День 1');
 });
 
-test('menu restart requires confirmation and keeps the same map, unlocks and settings', async t => {
+test('menu restart confirms a new random map and keeps unlocks and settings', async t => {
   const meta = C.emptyMeta();
   meta.embers = 7;
   meta.unlocked.push('medic');
@@ -224,7 +240,8 @@ test('menu restart requires confirmation and keeps the same map, unlocks and set
   await tap(page, 'Начать заново');
   const saved = await snapshot(page);
   assert.equal(saved.state.tick, 0);
-  assert.equal(saved.state.seed, state.seed);
+  assert.notEqual(saved.state.seed, state.seed);
+  assert.notDeepEqual(saved.state.tiles.map(tile => tile.type), state.tiles.map(tile => tile.type));
   assert.equal(saved.state.profession, 'medic');
   assert.equal(saved.state.kit, 'builder');
   assert.equal(saved.state.stock.wood, C.pioneerKits.builder.stock.wood);
@@ -233,6 +250,7 @@ test('menu restart requires confirmation and keeps the same map, unlocks and set
   await page.reload();
   await page.getByRole('button', { name: 'Запустить время' }).waitFor();
   assert.equal(await page.locator('#day').textContent(), 'День 1');
+  assert.equal((await snapshot(page)).state.seed, saved.state.seed);
 });
 
 test('a pending event restores and prevents an unaffordable trade', async t => {
@@ -354,6 +372,15 @@ test('past expedition can be read and replayed with its map code', async t => {
   await tap(page, /^Повторить карту/);
   const input = page.getByRole('textbox', { name: 'Код карты' });
   assert.equal(await input.inputValue(), 'JR');
+  await tap(page, 'Закрыть');
+  await tap(page, 'Меню');
+  await tap(page, 'Подготовить экспедицию');
+  assert.equal(await input.inputValue(), '');
+  await tap(page, 'Закрыть');
+  await tap(page, 'Меню');
+  await tap(page, 'Архив экспедиций');
+  await tap(page, /^Экспедиция 1 ·/);
+  await tap(page, /^Повторить карту/);
   await input.fill('!');
   await tap(page, 'Разжечь огонь');
   assert.equal(await input.getAttribute('aria-invalid'), 'true');
