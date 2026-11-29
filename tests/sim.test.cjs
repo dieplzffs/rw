@@ -10,7 +10,6 @@ function play(s, meta, observe = () => {}) {
     observe(s);
     if (s.offers.length) {
       assert.equal(new Set(s.offers[0].cards).size, 3);
-      assert.equal(new Set(s.offers[0].cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
       C.pick(s, s.offers[0].cards[0]);
     } else if (s.event) assert.ok(C.chooseEvent(s, 0) || C.chooseEvent(s, 1));
     else assert.ok(C.advance(s, meta));
@@ -310,17 +309,44 @@ test('skill offers have three distinct choices even with a saturated perk pool',
     for (const skill of Object.values(person.skills)) skill.xp = C.xpTarget(skill.level) - 1;
   }
   let offers = 0;
+  let offersWithoutEpic = 0;
   play(s, meta, state => {
     if (!state.offers.length || state.offers[0].id === 3) return;
     offers++;
     const { id, job, cards } = state.offers[0];
     const person = state.colonists.find(c => c.id === id);
     assert.equal(C.pick(s, 'unknown'), false);
-    assert.equal(new Set(cards.map(id => C.perks.find(p => p.id === id).rarity)).size, 3);
+    assert.equal(new Set(cards).size, 3);
     assert.ok(cards.every(id => C.perks.find(p => p.id === id).job === job));
     assert.ok(cards.every(id => person.perks.includes(id)));
+    if (!cards.some(id => C.perks.find(p => p.id === id).rarity === 'Эпическая')) offersWithoutEpic++;
   });
   assert.ok(offers > 0);
+  assert.ok(offersWithoutEpic > 0);
+});
+
+test('perk offers roll different rarity mixes and order while keeping cards unique and skill-specific', () => {
+  const state = C.create(711), person = state.colonists[0];
+  const perks = new Map(C.perks.map(perk => [perk.id, perk]));
+  const mixes = new Set();
+  let withEpic = 0;
+  for (let seed = 1; seed <= 120; seed++) {
+    state.rng = Math.imul(seed, 0x9e3779b1) >>> 0;
+    person.perks = [];
+    person.skills.wood = { level: 2, xp: C.xpTarget(2) };
+    state.offers = [{ id: person.id, job: 'wood', level: 2, cards: ['grain'] }];
+    assert.ok(C.pick(state, 'grain'));
+    const cards = state.offers[0].cards;
+    assert.equal(cards.length, 3);
+    assert.equal(new Set(cards).size, 3);
+    assert.ok(cards.every(id => id !== 'grain' && perks.get(id).job === 'wood'));
+    const rarities = cards.map(id => perks.get(id).rarity);
+    mixes.add(rarities.join('/'));
+    if (rarities.includes('Эпическая')) withEpic++;
+  }
+  assert.ok(mixes.has('Обычная/Обычная/Обычная'));
+  assert.ok(mixes.has('Редкая/Обычная/Обычная'));
+  assert.ok(withEpic > 0 && withEpic < 60);
 });
 
 test('ordinary opening play has time to settle before the first skill offer', () => {
