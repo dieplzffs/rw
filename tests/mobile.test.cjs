@@ -185,6 +185,35 @@ test('loss screen, meta unlock and a new expedition with different supplies', as
   assert.equal(await page.locator('#day').innerText(), 'День 1');
 });
 
+test('menu restart requires confirmation and keeps the same map, unlocks and settings', async t => {
+  const meta = C.emptyMeta();
+  meta.embers = 7;
+  meta.unlocked.push('medic');
+  const state = C.create(1234, meta, { scenario: 'pioneers', profession: 'medic', kit: 'builder' });
+  state.tick = C.DAY * 3;
+  state.stock.wood = 3;
+  const settings = { sound: false, graphics: 'ink' };
+  const page = await mobile(t, { state, meta, settings });
+  await tap(page, 'Меню');
+  await tap(page, /^Перезапустить забег/);
+  await page.getByRole('heading', { name: 'Перезапустить забег?' }).waitFor();
+  await tap(page, 'Отмена');
+  assert.equal((await snapshot(page)).state.tick, state.tick);
+  await tap(page, /^Перезапустить забег/);
+  await tap(page, 'Начать заново');
+  const saved = await snapshot(page);
+  assert.equal(saved.state.tick, 0);
+  assert.equal(saved.state.seed, state.seed);
+  assert.equal(saved.state.profession, 'medic');
+  assert.equal(saved.state.kit, 'builder');
+  assert.equal(saved.state.stock.wood, C.pioneerKits.builder.stock.wood);
+  assert.deepEqual(saved.meta, meta);
+  assert.deepEqual(saved.settings, settings);
+  await page.reload();
+  await page.getByRole('button', { name: 'Запустить время' }).waitFor();
+  assert.equal(await page.locator('#day').textContent(), 'День 1');
+});
+
 test('a pending event restores and prevents an unaffordable trade', async t => {
   const meta = C.emptyMeta();
   const state = C.create(711, meta);
