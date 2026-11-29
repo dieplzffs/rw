@@ -27,6 +27,28 @@ test('seeded colony survives saving and restoring without diverging', () => {
   assert.notDeepEqual(C.create(711).tiles, C.create(712).tiles);
 });
 
+test('settlers get distinct modular looks without changing simulation randomness', () => {
+  const state = C.create(711);
+  const looks = state.colonists.map(c => c.appearance);
+  for (const part of ['head', 'body', 'hair']) {
+    assert.equal(new Set(looks.map(look => look[part])).size, state.colonists.length);
+  }
+  assert.deepEqual(C.create(711).colonists.map(c => c.appearance), looks);
+  assert.notDeepEqual(C.create(712).colonists.map(c => c.appearance), looks);
+  const saved = JSON.parse(JSON.stringify(state));
+  for (const person of saved.colonists) delete person.appearance;
+  C.expandSave(saved);
+  assert.deepEqual(saved.colonists.map(c => c.appearance), looks);
+  assert.equal(saved.rng, state.rng);
+  saved.event = 'traveler';
+  assert.ok(C.chooseEvent(saved, 0));
+  const arrived = saved.colonists.at(-1);
+  assert.ok(looks.every(look => look.hair !== arrived.appearance.hair));
+  const restored = JSON.parse(JSON.stringify(saved));
+  C.expandSave(restored);
+  assert.deepEqual(restored.colonists.at(-1).appearance, arrived.appearance);
+});
+
 test('construction reserves no prepaid resources and charges the builder perk once', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const hut = C.home - C.W;

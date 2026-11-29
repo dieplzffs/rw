@@ -623,6 +623,30 @@ test('touch can mark a stockpile, hunt a boar and show combat and delivery on th
     window.haulLabels.has('+8 пищи'), undefined, { timeout: 12500 });
 });
 
+test('tapping a marked boar leaves combat moving and refreshes its card', async t => {
+  const state = C.create(711), hunter = state.colonists[0];
+  const boar = state.animals.find(animal => animal.kind === 'boar');
+  hunter.pos = hunter.from = C.home;
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  state.tiles[C.home + 1].type = 'grass';
+  boar.pos = boar.from = boar.origin = C.home + 1;
+  assert.ok(C.orderAnimal(state, boar.id, 'hunt'));
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  const card = page.locator('#sheet');
+  await page.touchscreen.tap(231, 422);
+  await page.getByRole('heading', { name: 'Кабан', exact: true }).waitFor();
+  assert.equal(await card.evaluate(dialog => dialog.matches(':modal')), false);
+  await page.waitForTimeout(550);
+  await page.getByText(/Здоровье 16 из 16/).waitFor();
+  await tap(page, 'Закрыть');
+  await tap(page, 'Запустить время');
+  await page.touchscreen.tap(195, 422);
+  await card.getByText(/Здоровье (12|8|4) из 16/).waitFor();
+  await card.getByText(/Охота завершена/).waitFor();
+  assert.equal(await card.isVisible(), true);
+  assert.equal(await card.getByRole('button', { name: 'Снять задание' }).count(), 0);
+});
+
 test('work assignments are touch-sized, persist and lead to a mining card choice', async t => {
   const state = C.create(711), miner = state.colonists[1], rock = C.home + 1;
   state.colonists[0].dead = state.colonists[2].dead = true;
