@@ -649,6 +649,43 @@ test('the material inventory opens the wildlife directory and marks a hunt and a
   assert.ok((await snapshot(page)).state.tiles.some(tile => tile.order === 'mineCopper'));
 });
 
+test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {
+  const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
+  const builder = state.colonists.find(person => person.job === 'build');
+  const pos = C.home - C.W;
+  for (const person of state.colonists) if (person !== builder) person.dead = true;
+  for (const job of Object.keys(C.workTypes)) if (job !== 'build' && job !== 'cook') C.setWorkPriority(state, builder.id, job, 0);
+  builder.pos = builder.from = C.home;
+  state.stock.food = 1;
+  state.speed = 3;
+
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await tap(page, 'Стройка');
+  await tap(page, 'Хозяйство');
+  assert.match(await page.getByRole('button', { name: 'Кухонный стол', exact: true }).innerText(), /6 древесины/);
+  await tap(page, /Открыть запасы материалов/);
+  await tap(page, /^Поставить кухонный стол/);
+  const map = await page.locator('#world').boundingBox();
+  await page.touchscreen.tap(map.width / 2, map.height / 2 - 30);
+  assert.equal((await snapshot(page)).state.tiles[pos].order, 'kitchen');
+
+  await tap(page, /Открыть запасы материалов/);
+  await tap(page, 'Найти кухонный стол');
+  await page.getByText('В очереди · Кухонный стол').waitFor();
+  const clockStart = new Date('2025-01-01T00:00:00Z');
+  await page.clock.install({ time: clockStart });
+  await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+  await tap(page, 'Запустить время');
+  const cooked = page.getByText('Сырая еда: 0 · Готовые блюда: 1 / 1', { exact: true });
+  for (let i = 0; i < 15 && !(await cooked.isVisible()); i++) await page.clock.runFor(155);
+  assert.ok(await cooked.isVisible());
+  await tap(page, 'Пауза');
+  const done = (await snapshot(page)).state;
+  assert.equal(done.tiles[pos].type, 'kitchen');
+  assert.equal(done.stock.wood, state.stock.wood - C.builds.kitchen.cost);
+  assert.equal(done.colonists.find(person => person.id === builder.id).skills.cook.xp, 2);
+});
+
 test('a double portion draws a readable perk callout on the mobile map', async t => {
   const state = C.create(711), cook = state.colonists[0];
   const pos = C.home - C.W;
