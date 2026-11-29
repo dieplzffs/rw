@@ -954,6 +954,8 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   const builder = state.colonists.find(person => person.job === 'build');
   const pos = C.home - C.W;
+  const wing = pos - C.W;
+  state.tiles[wing].type = 'grass';
   for (const person of state.colonists) if (person !== builder) person.dead = true;
   for (const job of Object.keys(C.workTypes)) if (job !== 'build' && job !== 'cook') C.setWorkPriority(state, builder.id, job, 0);
   builder.pos = builder.from = C.home;
@@ -967,8 +969,16 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   await tap(page, /Открыть запасы материалов/);
   await tap(page, /^Поставить кухонный стол/);
   const map = await page.locator('#world').boundingBox();
+  await tap(page, 'Повернуть');
   await page.touchscreen.tap(map.width / 2, map.height / 2 - 30);
-  assert.equal((await snapshot(page)).state.tiles[pos].order, 'kitchen');
+  assert.equal((await snapshot(page)).state.tiles[pos].order, undefined);
+  await tap(page, 'Повернуть');
+  await tap(page, 'Повернуть');
+  await page.touchscreen.tap(map.width / 2, map.height / 2 - 30);
+  const planned = (await snapshot(page)).state;
+  assert.equal(planned.tiles[pos].order, 'kitchen');
+  assert.equal(planned.tiles[pos].orderRotation, 3);
+  assert.equal(planned.tiles[wing].kitchenLink, 3);
 
   await tap(page, /Открыть запасы материалов/);
   await tap(page, 'Найти кухонный стол');
@@ -983,8 +993,25 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   await tap(page, 'Пауза');
   const done = (await snapshot(page)).state;
   assert.equal(done.tiles[pos].type, 'kitchen');
+  assert.equal(done.tiles[wing].type, 'kitchenPart');
   assert.equal(done.stock.wood, state.stock.wood - C.builds.kitchen.cost);
   assert.equal(done.colonists.find(person => person.id === builder.id).skills.cook.xp, 2);
+});
+
+test('selecting the second kitchen cell opens Build Copy and preserves its orientation', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const source = C.home - C.W, wing = source - C.W, copy = source + 2;
+  for (const pos of [source, wing, copy, copy - C.W]) state.tiles[pos].type = 'grass';
+  assert.ok(C.setOrder(state, source, 'kitchen', 3));
+  const page = await mobile(t, { state, meta }, true);
+  await page.mouse.click(550, 284);
+  await page.getByText('В очереди · Кухонный стол').waitFor();
+  await page.keyboard.press('KeyB');
+  await page.mouse.click(656, 337);
+  const saved = (await snapshot(page)).state;
+  assert.deepEqual(C.kitchenCells(saved, copy), [copy, copy - C.W]);
+  assert.equal(saved.tiles[copy].orderRotation, 3);
+  assert.equal(saved.tiles[copy].delivered, undefined);
 });
 
 test('a double portion draws a readable perk callout on the mobile map', async t => {

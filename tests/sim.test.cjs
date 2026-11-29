@@ -176,12 +176,51 @@ test('a partially built blueprint keeps its materials and progress when the work
   const progress = restored.tiles[pos].buildWork;
   until(restored, meta, live => live.tiles[pos].buildWork > progress, 10);
   assert.equal(restored.stock.wood, 0);
-  assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 1);
+  assert.equal(C.queuePlacement(restored, [pos + 1, pos], 'cancel'), 1);
+  assert.equal(restored.tiles[pos + 1].kitchenLink, undefined);
   assert.equal(restored.stock.wood, C.builds.kitchen.cost);
   assert.equal(restored.tiles[pos].buildWork, undefined);
   assert.equal(restored.colonists[2].task, null);
   assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 0);
   assert.equal(restored.stock.wood, C.builds.kitchen.cost);
+});
+
+test('a two-cell kitchen reserves its rotated footprint and dismantles once from either half', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const pos = C.home - C.W, wing = pos - C.W;
+  const [settler, idle, builder] = state.colonists;
+  idle.dead = true;
+  builder.pos = builder.from = C.home;
+  state.tiles[pos + 1].type = 'wall';
+  assert.equal(C.setOrder(state, pos, 'kitchen'), false);
+  assert.equal(C.canPlace(state, C.W * 3 - 1, 'kitchen'), false);
+  assert.equal(C.setOrder(state, pos, 'kitchen', 3), true);
+  assert.deepEqual(C.kitchenCells(state, pos), [pos, wing]);
+  assert.equal(C.setOrder(state, wing, 'wall'), false);
+  assert.equal(C.queuePlacement(state, [wing], 'stockpile'), 0);
+  assert.ok(C.prioritizeOrder(state, wing));
+
+  const restored = structuredClone(state);
+  C.expandSave(restored);
+  restored.tiles[wing].floor = true;
+  restored.tiles[wing].floorKind = 'floor';
+  restored.colonists[0].pos = restored.colonists[0].from = wing;
+  assert.ok(C.setDraft(restored, settler.id, true));
+  restored.pause = false;
+  restored.focus = 'build';
+  until(restored, meta, s => s.tiles[pos].type === 'kitchen', 24);
+  assert.equal(restored.tiles[wing].type, 'kitchenPart');
+  assert.ok(!C.kitchenCells(restored, pos).includes(restored.colonists[0].pos));
+  assert.equal(C.findPath(restored, C.home, wing, false), null);
+  assert.equal(C.kitchenAnchor(restored, wing), pos);
+
+  const wood = restored.stock.wood;
+  assert.equal(C.queuePlacement(restored, [wing, pos], 'dismantle'), 1);
+  until(restored, meta, s => s.tiles[pos].type === 'grass', 16);
+  assert.equal(restored.stock.wood, wood + Math.floor(C.builds.kitchen.cost / 2));
+  assert.equal(restored.tiles[wing].type, 'grass');
+  assert.ok(restored.tiles[wing].floor);
+  assert.equal(C.kitchenAnchor(restored, wing), wing);
 });
 
 test('a wall blueprint can be replaced by a door before construction', () => {
