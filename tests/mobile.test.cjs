@@ -100,6 +100,7 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   const page = await mobile(t, { state, meta: C.emptyMeta() });
   assert.equal(await page.locator('.person').count(), 3);
   assert.deepEqual(await page.locator('#world').boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
+  assert.deepEqual(await page.locator('#world').evaluate(canvas => [canvas.width, canvas.height]), [585, 1266]);
   const dock = await page.locator('.dock').boundingBox();
   assert.ok(dock.y >= 775 && dock.y + dock.height <= 844);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -138,7 +139,8 @@ test('touch drag and pinch move the map without opening a tile sheet', async t =
   const client = await page.context().newCDPSession(page);
   const dispatch = (type, touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
   const sampleMap = () => canvas.evaluate(c => {
-    const d = c.getContext('2d').getImageData(16, 120, 96, 96).data;
+    const ratio = c.width / c.clientWidth;
+    const d = c.getContext('2d').getImageData(16 * ratio, 120 * ratio, 96 * ratio, 96 * ratio).data;
     return d.reduce((hash, value) => Math.imul(hash ^ value, 16777619), 0);
   });
   await page.waitForFunction(() => document.querySelector('#world').getContext('2d').getImageData(16, 120, 1, 1).data[3] === 255);
@@ -802,12 +804,13 @@ test('the map overview leaves smooth fog beyond the playable tiles in snowy weat
   const [outside, inside] = await page.locator('#world').evaluate(canvas => {
     const g = canvas.getContext('2d');
     const { top, labels } = window.overview;
+    const ratio = canvas.width / canvas.clientWidth;
     function spread(y) {
-      const { data } = g.getImageData(8, y, canvas.width - 16, 1);
+      const { data } = g.getImageData(8 * ratio, Math.round(y * ratio), canvas.width - 16 * ratio, 1);
       const overlaps = labels.filter(label => y >= Math.floor(label.y) && y <= Math.ceil(label.y + label.height));
       return Math.max(...[0, 1, 2].map(channel => {
         const colors = data.filter((_, index) => {
-          const x = 8 + Math.floor(index / 4);
+          const x = 8 + Math.floor(index / 4) / ratio;
           return index % 4 === channel && !overlaps.some(label => x >= Math.floor(label.x) && x <= Math.ceil(label.x + label.width));
         });
         return Math.max(...colors) - Math.min(...colors);
@@ -1314,6 +1317,37 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
   assert.ok(offer.cards.every(id => C.perks.find(perk => perk.id === id).job === 'mine'));
   await page.locator('.perk-options button').first().tap();
   assert.ok((await snapshot(page)).state.colonists[1].perks.includes(offer.cards[0]));
+});
+
+test('paths and shorelines stay connected across high-density terrain chunks', async t => {
+  const page = await mobile(t);
+  const colors = await page.evaluate(() => {
+    const state = Colony.create(711, Colony.emptyMeta(), { mapVersion: 3 });
+    const A = ColonyArt, { W } = Colony.forMap(3), size = A.T;
+    for (let row = 61; row <= 68; row++) for (let col = 60; col <= 67; col++) {
+      const type = row === 63 ? 'path' : row >= 65 && row <= 66 && col >= 64 ? 'pond' : 'grass';
+      state.tiles[row * W + col] = { type, biome: 'meadow', variant: 0 };
+    }
+    const canvas = document.createElement('canvas');
+    const view = { x: -61 * size, y: -62 * size, scale: 1, min: .01, width: 6 * size, height: 6 * size, ratio: 2 };
+    canvas.width = view.width * view.ratio;
+    canvas.height = view.height * view.ratio;
+    for (let frame = 0; frame < 6; frame++) {
+      A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true);
+    }
+    const g = canvas.getContext('2d');
+    function rgb(x, y) { return [...g.getImageData(x * 2, y * 2, 1, 1).data].slice(0, 3); }
+    return {
+      path: [rgb(3 * size - 1, 1.5 * size), rgb(3 * size + 1, 1.5 * size)],
+      verge: rgb(3.5 * size, size + 2),
+      bank: rgb(4.5 * size, 3 * size + 1),
+      water: [rgb(4.5 * size, 4 * size - 1), rgb(4.5 * size, 4 * size + 1)]
+    };
+  });
+  assert.ok(colors.path.every(([red, green]) => red > green + 6), JSON.stringify(colors.path));
+  assert.ok(colors.verge[0] < colors.verge[1], JSON.stringify(colors.verge));
+  assert.ok(colors.bank[0] > colors.water[0][0] + 36, JSON.stringify(colors.bank));
+  assert.ok(colors.water[0].every((channel, i) => Math.abs(channel - colors.water[1][i]) < 10), JSON.stringify(colors.water));
 });
 
 test('wall runs render flush with corners, doors, mixed materials and queued sections', async t => {
