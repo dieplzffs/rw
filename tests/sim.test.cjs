@@ -128,6 +128,25 @@ test('the default 250-square frontier can replay its terrain and retain construc
   assert.deepEqual(Sim.kitchenCells(restored, kitchen), [kitchen, kitchen - W]);
 });
 
+test('a wall on a large map still evacuates a settler before closing the only exit', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(42, meta, { scenario: 'pioneers' });
+  const { W } = Sim.forMap(state.mapVersion);
+  const exit = state.camp - W, pocket = exit - W;
+  for (const pos of [pocket - W, pocket - 1, pocket + 1]) state.tiles[pos].type = 'wall';
+  const [settler, other, builder] = state.colonists;
+  settler.pos = settler.from = pocket;
+  builder.pos = builder.from = state.camp;
+  other.dead = true;
+  assert.ok(Sim.setDraft(state, settler.id, true));
+  assert.ok(Sim.setOrder(state, exit, 'wall'));
+  state.pause = false;
+  state.focus = 'build';
+  until(state, meta, s => s.tiles[exit].type === 'wall', 24);
+  assert.notEqual(settler.pos, pocket);
+  assert.notEqual(settler.pos, exit);
+  assert.equal(Sim.findPath(state, state.camp, pocket), null);
+});
+
 test('seeded colony survives saving and restoring without diverging', () => {
   const meta = C.emptyMeta(), original = C.create(711, meta);
   original.pause = false;
