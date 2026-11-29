@@ -679,6 +679,23 @@ test('the frontier directory takes a phone player to a new fishing site', async 
   assert.equal(state.tiles[state.frontierSites.willow].order, 'fish');
 });
 
+test('a phone player can dispatch and recall settlers from a den patrol', async t => {
+  const page = await mobile(t);
+  await tap(page, 'Походы');
+  await tap(page, /^Волчий лог/);
+  await page.getByRole('heading', { name: 'Волчий лог', exact: true }).waitFor();
+  await tap(page, /^Ива.*Отправить в дозор/);
+  await tap(page, /^Марта.*Отправить в дозор/);
+  let { state } = await snapshot(page);
+  assert.equal(state.colonists[0].patrol, state.outposts.wolfRun.pos);
+  assert.equal(state.colonists[2].task.job, 'patrol');
+  await tap(page, /^Ива.*Отозвать/);
+  ({ state } = await snapshot(page));
+  assert.equal(state.colonists[0].patrol, undefined);
+  assert.equal(state.colonists[0].task.job, 'retreat');
+  assert.equal(state.colonists[2].patrol, state.outposts.wolfRun.pos);
+});
+
 test('work assignments are touch-sized, persist and lead to a mining card choice', async t => {
   const state = C.create(711), miner = state.colonists[1], rock = C.home + 1;
   state.colonists[0].dead = state.colonists[2].dead = true;

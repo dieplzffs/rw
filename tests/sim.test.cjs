@@ -797,7 +797,7 @@ test('an accessible dining table gives a mood bonus only inside an enclosed room
 test('the expanded map has accessible meadows, stone, ruins and fishing spots', () => {
   for (const seed of [711, 12, 0xffffffff]) {
     const s = C.create(seed);
-    assert.equal(s.tiles.length, 56 * 42);
+    assert.equal(s.tiles.length, 96 * 72);
     assert.ok(s.tiles.some(tile => tile.type === 'pond'));
     assert.ok(s.tiles.some(tile => tile.type === 'reeds'));
     const actions = { meadow: 'gather', rocks: 'mine', ruin: 'salvage', pond: 'fish' };
@@ -821,6 +821,29 @@ test('frontier biomes form large regions with reachable work sites and seeded va
     assert.ok(state.animals.filter(animal => animal.kind === 'deer').length > 4);
   }
   assert.notDeepEqual(C.create(711).frontierSites, C.create(712).frontierSites);
+});
+
+test('a patrol clears a distant wolf den, earns combat perks and creates one cache', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const site = state.outposts.wolfRun;
+  assert.ok(C.distance(site.pos, C.home) > 50);
+  assert.ok(C.setOrder(state, state.outposts.outlandRuins.pos, 'salvage'));
+  assert.ok(C.setOrder(state, state.outposts.outlandRuins.pos, null));
+  for (const person of state.colonists) {
+    person.skills.combat.xp = C.xpTarget(1) - 1;
+    assert.ok(C.assignPatrol(state, person.id, 'wolfRun'));
+  }
+  state.pause = false;
+  for (let i = 0; i < 110 && !site.cleared; i++) assert.ok(C.advance(state, meta));
+  assert.equal(site.cleared, true);
+  assert.equal(C.activeAnimals(state).filter(animal => animal.den === 'wolfRun').length, 0);
+  assert.ok(state.colonists.some(person => person.ailment === 'bruise'));
+  assert.ok(state.offers.some(offer => offer.job === 'combat' &&
+    offer.cards.every(id => C.perks.find(perk => perk.id === id).job === 'combat')));
+  assert.equal(state.piles.find(pile => pile.pos === site.pos && pile.key === 'iron').amount, 4);
+  C.expandSave(state);
+  assert.equal(state.piles.filter(pile => pile.pos === site.pos && pile.key === 'iron').length, 1);
+  assert.equal(C.assignPatrol(state, state.colonists[0].id, 'wolfRun'), false);
 });
 
 test('deer flee settlers and spread alarm to nearby herd members', () => {
@@ -1078,7 +1101,7 @@ test('upgrading an existing valley preserves building orders and seeds wildlife 
   C.expandSave(state);
   assert.equal(state.tiles[pos].order, 'floor');
   assert.equal(state.stock.copperOre, 0);
-  assert.deepEqual(new Set(state.animals.map(animal => animal.kind)), new Set(['rabbit', 'deer', 'goat', 'boar']));
+  assert.deepEqual(new Set(state.animals.map(animal => animal.kind)), new Set(['rabbit', 'deer', 'goat', 'boar', 'wolf']));
   state.animals[0].returnAt = 90;
   const saved = JSON.stringify(state);
   C.expandSave(state);
