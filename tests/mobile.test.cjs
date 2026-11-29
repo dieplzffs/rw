@@ -23,9 +23,10 @@ after(async () => {
   server.close();
 });
 
-async function mobile(t, saved = fixture) {
+async function mobile(t, saved = fixture, desktop = false) {
   const { defaultBrowserType, ...device } = devices['iPhone 13'];
-  const context = await browser.newContext({ ...device, viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext(desktop ? { viewport: { width: 1100, height: 780 } } :
+    { ...device, viewport: { width: 390, height: 844 } });
   t.after(() => context.close());
   if (saved) {
     await context.addInitScript(({ key, data }) => {
@@ -254,6 +255,121 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   await page.getByRole('button', { name: 'Запустить время' }).waitFor();
   assert.equal(await page.locator('#day').textContent(), 'День 1');
   assert.equal((await snapshot(page)).state.seed, saved.state.seed);
+});
+
+test('desktop Build Copy preserves shape, lets the player rotate, and queues copies without charging early', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const source = C.home - C.W, first = source - 1, second = source + 1, wall = source - C.W;
+  state.tiles[source] = { type: 'table', rotation: 1, variant: 0 };
+  state.tiles[wall] = { type: 'grass', order: 'stoneWall', buildWork: 2, delivered: 3, variant: 0 };
+  const page = await mobile(t, { state, meta }, true);
+  const press = key => page.keyboard.press(key);
+  await press('Tab');
+  assert.ok(await page.locator('#build-palette').isVisible());
+  await press('Tab');
+  assert.equal(await page.locator('#build-palette').isVisible(), false);
+  await page.mouse.click(550, 337);
+  await page.getByRole('button', { name: /^Построить копию/ }).waitFor();
+  await press('KeyB');
+  await page.getByText(/Стол с лавкой · 90° · копия/).waitFor();
+  await page.mouse.click(497, 337);
+  await press('KeyE');
+  await page.getByText(/Стол с лавкой · 180° · копия/).waitFor();
+  await page.mouse.click(603, 337, { button: 'middle' });
+  await page.getByText(/Стол с лавкой · 270° · копия/).waitFor();
+  await page.mouse.click(603, 337);
+  await page.mouse.click(603, 337, { button: 'right' });
+
+  await page.mouse.click(550, 284);
+  await page.getByRole('button', { name: /^Построить копию.*Каменная стена/ }).click();
+  await page.mouse.click(603, 284);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[first].order, 'table');
+  assert.equal(saved.tiles[first].orderRotation, 1);
+  assert.equal(saved.tiles[second].orderRotation, 3);
+  assert.equal(saved.tiles[wall + 1].order, 'stoneWall');
+  assert.equal(saved.tiles[wall + 1].delivered, undefined);
+  assert.equal(saved.tiles[wall + 1].buildWork, undefined);
+  assert.equal(saved.stock.wood, state.stock.wood);
+});
+
+test('desktop camera and drafted settlers accept mouse and keyboard commands', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const person = state.colonists[0];
+  person.pos = person.from = C.home;
+  const page = await mobile(t, { state, meta }, true);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      window.camera = { x: view.x, scale: view.scale };
+      render(canvas, state, view, ...args);
+    };
+  });
+  const press = key => page.keyboard.press(key);
+  await page.waitForFunction(() => window.camera?.scale > 0);
+  const original = await page.evaluate(() => window.camera);
+  await page.mouse.move(560, 390);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(510, 390);
+  await page.mouse.up({ button: 'middle' });
+  await page.waitForFunction(x => window.camera.x < x - 30, original.x);
+  await press('PageUp');
+  await page.waitForFunction(scale => window.camera.scale < scale, original.scale);
+  await press('Home');
+  await page.waitForFunction(scale => window.camera.scale === scale, original.scale);
+  await press('F5');
+  await page.getByRole('heading', { name: 'Живность и рудники' }).waitFor();
+  await press('F5');
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+
+  await press('Period');
+  await page.getByRole('heading', { name: /^Ива ·/ }).waitFor();
+  await press('KeyR');
+  await page.getByRole('button', { name: 'Снять боевой режим' }).waitFor();
+  await page.mouse.click(603, 390, { button: 'right' });
+  await page.keyboard.down('Shift');
+  await page.mouse.click(603, 443, { button: 'right' });
+  await page.keyboard.up('Shift');
+  const drafted = (await snapshot(page)).state.colonists[0];
+  assert.ok(drafted.drafted);
+  assert.equal(drafted.task.pos, C.home + C.W + 1);
+  assert.deepEqual(drafted.task.path, [C.home + 1, C.home + C.W + 1]);
+  await press('KeyR');
+  assert.equal((await snapshot(page)).state.colonists[0].drafted, undefined);
+});
+
+test('desktop box selection and shift click can give an entire squad a move order', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const positions = [C.home, C.home + 1, C.home + C.W];
+  state.colonists.forEach((person, i) => { person.pos = person.from = positions[i]; });
+  const page = await mobile(t, { state, meta }, true);
+  await page.mouse.move(525, 414);
+  await page.mouse.down();
+  await page.mouse.move(625, 363);
+  await page.mouse.up();
+  assert.equal(await page.locator('#people [aria-pressed=true]').count(), 2);
+  await page.keyboard.down('Shift');
+  await page.mouse.click(550, 443);
+  await page.keyboard.up('Shift');
+  assert.equal(await page.locator('#people [aria-pressed=true]').count(), 3);
+  await page.keyboard.press('KeyR');
+  await page.mouse.click(603, 443, { button: 'right' });
+  const people = (await snapshot(page)).state.colonists;
+  assert.ok(people.every(person => person.drafted && person.task?.pos === C.home + C.W + 1));
+});
+
+test('a phone player can copy a built bed and rotate it without a keyboard', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const source = C.home - C.W, next = source + 1;
+  state.tiles[source].type = 'bed';
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(195, 386);
+  await tap(page, /^Построить копию/);
+  await tap(page, 'Повернуть');
+  await page.touchscreen.tap(231, 386);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[next].order, 'bed');
+  assert.equal(saved.tiles[next].orderRotation, 1);
 });
 
 test('keyboard construction controls cancel orders and back out of tools', async t => {

@@ -137,7 +137,7 @@ test('construction reserves no prepaid resources and charges the builder perk on
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const table = C.home - C.W;
   assert.equal(C.setOrder(s, C.home, 'table'), false);
-  assert.equal(C.setOrder(s, table, 'table'), true);
+  assert.equal(C.setOrder(s, table, 'table', -1), true);
   assert.equal(C.setOrder(s, table, 'plot'), false);
   assert.equal(s.stock.wood, 18);
   const builder = s.colonists[2];
@@ -148,6 +148,8 @@ test('construction reserves no prepaid resources and charges the builder perk on
   s.pause = false;
   for (let i = 0; i < 30 && s.tiles[table].order; i++) C.advance(s, meta);
   assert.equal(s.tiles[table].type, 'table');
+  assert.equal(s.tiles[table].rotation, 3);
+  assert.equal(s.tiles[table].orderRotation, undefined);
   assert.equal(s.stock.wood, 16);
   const plot = C.home + C.W - 1;
   assert.equal(C.setOrder(s, plot, 'plot'), true);
@@ -911,6 +913,28 @@ test('frontier biomes form large regions with reachable work sites and seeded va
     assert.ok(state.animals.filter(animal => animal.kind === 'deer').length > 4);
   }
   assert.notDeepEqual(C.create(711).frontierSites, C.create(712).frontierSites);
+});
+
+test('drafted settlers follow saved waypoints and resume work when released', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const person = state.colonists[0], tree = C.home - C.W;
+  person.pos = person.from = C.home;
+  for (const other of state.colonists.slice(1)) other.dead = true;
+  state.tiles[tree].type = 'tree';
+  assert.ok(C.setOrder(state, tree, 'wood'));
+  assert.ok(C.setDraft(state, person.id, true));
+  assert.ok(C.orderMove(state, person.id, C.home + 1));
+  const destination = C.home + C.W + 1;
+  assert.ok(C.orderMove(state, person.id, destination, true));
+  assert.equal(C.orderMove(state, person.id, tree), false);
+  const saved = JSON.parse(JSON.stringify(state));
+  C.expandSave(saved);
+  saved.pause = false;
+  until(saved, meta, live => live.colonists[0].pos === destination && !live.colonists[0].task, 8);
+  assert.ok(saved.colonists[0].drafted);
+  assert.equal(saved.tiles[tree].order, 'wood');
+  assert.ok(C.setDraft(saved, person.id, false));
+  until(saved, meta, live => live.tiles[tree].type === 'stump', 30);
 });
 
 test('a patrol clears a distant wolf den, earns combat perks and creates one cache', () => {
