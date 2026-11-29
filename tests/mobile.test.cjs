@@ -41,22 +41,55 @@ async function mobile(t, saved = fixture, desktop = false) {
   await page.goto(url);
   return page;
 }
-const snapshot = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)), key);
+const snapshot = page => page.evaluate(k => {
+  const save = JSON.parse(localStorage.getItem(k));
+  save.state = Colony.unpackState(save.state);
+  return save;
+}, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
 test('a fresh install generates and saves its own map before the first move', async t => {
   const first = await mobile(t, null), second = await mobile(t, null);
-  const a = (await snapshot(first)).state, b = (await snapshot(second)).state;
+  const packed = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);
+  const a = await packed(first), b = await packed(second);
   assert.equal(a.tick, 0);
   assert.equal(b.tick, 0);
   assert.notEqual(a.seed, b.seed);
-  assert.equal(a.mapVersion, 2);
-  assert.equal(b.mapVersion, 2);
-  assert.notDeepEqual(a.tiles.map(tile => tile.type), b.tiles.map(tile => tile.type));
+  assert.equal(a.mapVersion, 3);
+  assert.equal(b.mapVersion, 3);
+  assert.equal(a.terrain.cells.length, 62500);
+  assert.equal(b.terrain.cells.length, 62500);
+  assert.notEqual(a.terrain.cells, b.terrain.cells);
   await first.reload();
-  const restored = (await snapshot(first)).state;
+  const restored = await packed(first);
   assert.equal(restored.seed, a.seed);
-  assert.deepEqual(restored.tiles, a.tiles);
+  assert.deepEqual(restored.terrain, a.terrain);
+});
+
+test('the 250-cell map overview shows the whole frontier and can return to the camp', async t => {
+  const page = await mobile(t, null, true);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      window.largeView = { x: view.x, y: view.y, scale: view.scale, width: canvas.width, height: canvas.height };
+      render(canvas, state, view, ...args);
+    };
+  });
+  await page.waitForFunction(() => window.largeView?.scale > 1);
+  await page.keyboard.press('F8');
+  await page.waitForFunction(() => window.largeView?.scale < .2);
+  const overview = await page.evaluate(() => window.largeView);
+  assert.ok(overview.x > 0 && overview.y > 0);
+  assert.ok(overview.x + 6000 * overview.scale < overview.width);
+  assert.ok(overview.y + 6000 * overview.scale < overview.height);
+  await page.keyboard.press('Home');
+  await page.waitForFunction(() => window.largeView?.scale > 1);
+  await page.keyboard.press('KeyB');
+  await page.getByRole('button', { name: 'Мебель', exact: true }).click();
+  await page.getByRole('button', { name: 'Кровать', exact: true }).click();
+  await page.mouse.click(550, 337);
+  const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);
+  assert.ok(saved.terrain.details.some(([pos, tile]) => pos === saved.camp - 250 && tile.order === 'bed'));
 });
 
 test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: 25000 }, async t => {
@@ -245,7 +278,8 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   const saved = await snapshot(page);
   assert.equal(saved.state.tick, 0);
   assert.notEqual(saved.state.seed, state.seed);
-  assert.notDeepEqual(saved.state.tiles.map(tile => tile.type), state.tiles.map(tile => tile.type));
+  assert.equal(saved.state.mapVersion, 3);
+  assert.equal(saved.state.tiles.length, 62500);
   assert.equal(saved.state.profession, 'medic');
   assert.equal(saved.state.kit, 'builder');
   assert.equal(saved.state.stock.wood, C.pioneerKits.builder.stock.wood);

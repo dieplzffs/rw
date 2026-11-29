@@ -39,7 +39,7 @@ function queueRoomParts(s, plan) {
 test('procedural maps move the camp, river and points of interest while keeping both banks reachable', () => {
   const starts = new Set(), biomes = new Set(), rivers = new Set(), sites = new Set();
   for (const seed of [0, 1, 28, 42, 711, 712, 716055, 0xffffffff]) {
-    const state = Sim.create(seed, C.emptyMeta(), { scenario: 'pioneers' });
+    const state = Sim.create(seed, C.emptyMeta(), { scenario: 'pioneers', mapVersion: 2 });
     assert.equal(state.mapVersion, 2);
     const camp = Sim.campPosition(state);
     starts.add(camp);
@@ -91,7 +91,8 @@ test('hierarchical routes stay contiguous when crossing or blocking a cluster en
 
 test('an ordinary opening tree takes about nine seconds of active work on a new map', () => {
   const meta = C.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
-  const worker = state.colonists[0], pos = state.camp - C.W;
+  const { W } = Sim.forMap(state.mapVersion);
+  const worker = state.colonists[0], pos = state.camp - W;
   for (const person of state.colonists.slice(1)) person.dead = true;
   state.tiles[pos].type = 'tree';
   worker.pos = state.camp;
@@ -100,6 +101,31 @@ test('an ordinary opening tree takes about nine seconds of active work on a new 
   until(state, meta, live => live.tiles[pos].type === 'stump', 12);
   assert.equal(state.tick, 7);
   assert.equal(state.tick * Sim.tickDuration(state), 8750);
+});
+
+test('the default 250-square frontier can replay its terrain and retain construction after compact saves', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(42, meta, { scenario: 'pioneers' });
+  const map = Sim.forMap(state.mapVersion), { W, H } = map;
+  assert.deepEqual([W, H, state.tiles.length], [250, 250, 62500]);
+  assert.deepEqual(Sim.mapFromCode('3-16'), { seed: 42, mapVersion: 3 });
+  assert.equal(Sim.codeFor(state.seed, state.mapVersion), '3-16');
+  const other = Sim.create(711, meta, { scenario: 'pioneers' });
+  assert.notEqual(state.camp, other.camp);
+  const copied = Sim.create(42, meta, { scenario: 'pioneers', mapVersion: 3 });
+  assert.deepEqual(copied.tiles, state.tiles);
+  assert.deepEqual(copied.trails, state.trails);
+  const far = Object.values(state.outposts).sort((a, b) => map.distance(b.pos, state.camp) - map.distance(a.pos, state.camp))[0];
+  const route = Sim.findPath(state, state.camp, far.pos, true);
+  assert.ok(route.length > 60 && route.every((pos, i) => map.distance(pos, i ? route[i - 1] : state.camp) === 1));
+  assert.equal(map.distance(route.at(-1), far.pos), 1);
+  const kitchen = state.camp - W;
+  assert.ok(Sim.setOrder(state, kitchen, 'kitchen', 3));
+  const serialized = JSON.stringify(Sim.packState(state));
+  assert.ok(serialized.length < 110000);
+  const restored = Sim.unpackState(JSON.parse(serialized));
+  Sim.expandSave(restored);
+  assert.deepEqual(restored, state);
+  assert.deepEqual(Sim.kitchenCells(restored, kitchen), [kitchen, kitchen - W]);
 });
 
 test('seeded colony survives saving and restoring without diverging', () => {
