@@ -46,7 +46,7 @@ test('procedural maps move the camp, river and points of interest while keeping 
     biomes.add(state.tiles[camp].biome);
     rivers.add(state.tiles.slice(0, C.W).findIndex(tile => tile.type === 'water'));
     sites.add(state.landmarkSites.pond);
-    assert.equal(state.tiles[camp].type, 'fire');
+    assert.equal(state.tiles[camp].type, 'grass');
     assert.equal(C.mapSites(state).length, 13);
     assert.equal(state.trails.locations.length, 3);
     const landing = state.trails.locations.find(site => site.id === 'landing').pos;
@@ -200,7 +200,7 @@ test('settlers get distinct modular looks without changing simulation randomness
 test('construction reserves no prepaid resources and charges the builder perk once', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const table = C.home - C.W;
-  assert.equal(C.setOrder(s, C.home, 'table'), false);
+  assert.equal(C.setOrder(s, s.tiles.findIndex(tile => tile.type === 'water'), 'table'), false);
   assert.equal(C.setOrder(s, table, 'table', -1), true);
   assert.equal(C.setOrder(s, table, 'plot'), false);
   assert.equal(s.stock.wood, 18);
@@ -490,7 +490,7 @@ test('axe perks produce distinct work events and resolve their impact exactly on
 test('a felled tree drops logs with or without a stockpile and the same logs are hauled after reload', () => {
   for (const marked of [false, true]) {
     const meta = Sim.emptyMeta(), state = Sim.create(42, meta, { scenario: 'pioneers' });
-    const map = Sim.forMap(state.mapVersion), camp = state.camp, pos = camp - map.W, yard = camp + map.W + 1;
+    const map = Sim.forMap(state.mapVersion), camp = state.camp, pos = camp - map.W, yard = camp + map.W - 1;
     const [worker, ...other] = state.colonists;
     for (const person of other) person.dead = true;
     state.tiles[pos].type = 'tree';
@@ -507,8 +507,12 @@ test('a felled tree drops logs with or without a stockpile and the same logs are
     const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
     map.expandSave(restored);
     until(restored, meta, live => live.stock.wood === wood + 5, 16);
-    const stored = marked ? yard : camp;
-    assert.deepEqual(map.stackAt(restored, stored), { pos: stored, key: 'wood', amount: 5 });
+    if (marked) assert.deepEqual(map.stackAt(restored, yard), { pos: yard, key: 'wood', amount: 5 });
+    else {
+      const woodStacks = restored.stacks.filter(stack => stack.key === 'wood');
+      assert.equal(woodStacks.reduce((total, stack) => total + stack.amount, 0), wood + 5);
+      assert.ok(woodStacks.every(stack => map.distance(stack.pos, camp) <= 3));
+    }
     assert.deepEqual(restored.piles, []);
   }
 });
@@ -1032,7 +1036,6 @@ test('winter gate and archive support old metadata, bounded history and a harder
   const s = C.create(711, meta, { mode: 'severe' });
   assert.equal(s.mode, 'severe');
   assert.equal(C.settlementReport(s).outlook[2].weather, 'cold');
-  assert.equal(C.settlementReport(s).fuelPerNight, 6);
   s.tick = C.DAY * 8;
   assert.ok(C.finish(s, meta));
   assert.equal(s.result.embers, 5);
@@ -1122,11 +1125,11 @@ test('independent wall and furniture orders clear trees and finish a bedroom', (
   }
 });
 
-test('the empty landing reaches its first night with shelter and sown fields', () => {
+test('the empty landing reaches its first night with shelter, storage and sown fields', () => {
   for (const seed of [711, 13, 35, 72]) {
     const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
     assert.equal(C.shelters(s), 0);
-    assert.equal(C.landingPlan(s).done, 1);
+    assert.equal(C.landingPlan(s).done, 0);
     const campsites = roomLayout(['sleepSpot', 'sleepSpot', 'sleepSpot', 'floor']);
     for (const type of C.legacyBuildings) {
       assert.equal(C.buildings(s, type), 0);
@@ -1135,6 +1138,8 @@ test('the empty landing reaches its first night with shelter and sown fields', (
     queueRoomParts(s, campsites);
     assert.equal(C.shelters(s), 0);
     assert.equal(C.queuePlacement(s, [C.home + C.W - 1, C.home + 2 * C.W], 'field'), 2);
+    const zones = s.tiles.flatMap((tile, pos) => C.distance(C.home, pos) === 4 && tile.type === 'grass' ? [pos] : []);
+    assert.equal(C.queuePlacement(s, C.placementCells(s, zones, 'stockpile').slice(0, 3), 'stockpile'), 3);
     assert.equal(s.stock.wood, 32);
     s.pause = false;
     until(s, meta, () => C.landingPlan(s).done === 3, 36);
@@ -1142,6 +1147,49 @@ test('the empty landing reaches its first night with shelter and sown fields', (
     const firstHarvest = Math.min(...fields.map(tile => tile.ready));
     until(s, meta, () => fields.some(tile => tile.ready > firstHarvest + 10), 55);
   }
+});
+
+test('visible starter supplies move to a designated stockpile and survive a reload in transit', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const initial = { ...state.stock };
+  assert.equal(state.stacks.length, 3);
+  assert.equal(new Set(state.stacks.map(stack => stack.pos)).size, 3);
+  for (const { key, amount } of state.stacks) assert.equal(amount, initial[key]);
+  for (const person of state.colonists) {
+    for (const job of Object.keys(C.workTypes)) if (job !== 'haul') C.setWorkPriority(state, person.id, job, 0);
+  }
+  const cells = [C.home + C.W - 1, C.home + C.W + 1, C.home + 2 * C.W + 1];
+  assert.equal(C.queuePlacement(state, cells, 'stockpile'), 3);
+  state.pause = false;
+  until(state, meta, s => s.colonists.some(person => person.carry));
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  until(restored, meta, s => s.stacks.length === 3 && s.stacks.every(stack => cells.includes(stack.pos)) &&
+    s.colonists.every(person => !person.carry));
+  assert.equal(restored.stock.wood, initial.wood);
+  assert.equal(restored.stock.meds, initial.meds);
+  for (const { key, amount } of restored.stacks) assert.equal(amount, restored.stock[key]);
+});
+
+test('old bonfires become buildable ground and a cold night does not consume lumber', () => {
+  const meta = C.emptyMeta(), map = Sim.forMap(3);
+  const state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const camp = map.campPosition(state);
+  Object.assign(state.tiles[camp], { type: 'fire', floor: true, variant: 5 });
+  state.fuel = false;
+  state.tick = 33;
+  state.weather = 'cold';
+  const old = Sim.unpackState(Sim.packState(state));
+  map.expandSave(old);
+  assert.equal(old.tiles[camp].type, 'grass');
+  assert.equal(old.tiles[camp].floor, true);
+  assert.equal(old.fuel, undefined);
+  assert.deepEqual(old.stacks, state.stacks);
+  const lumber = old.stock.wood;
+  old.pause = false;
+  assert.ok(map.advance(old, meta));
+  assert.equal(old.stock.wood, lumber);
+  assert.ok(map.setOrder(old, camp, 'bed'));
 });
 
 test('standalone shelves and hospital beds activate inside a hand-built room', () => {

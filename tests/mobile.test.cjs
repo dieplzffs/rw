@@ -162,7 +162,7 @@ test('touch drag and pinch move the map without opening a tile sheet', async t =
   assert.equal(await sampleMap(), original);
 });
 
-test('the first camp tools let a touch player enclose a room, place sleeping spots and sow fields', async t => {
+test('the first camp tools let a touch player enclose a room, sow fields and designate storage', async t => {
   const page = await mobile(t);
   const client = await page.context().newCDPSession(page);
   const drag = async (start, end) => {
@@ -188,12 +188,19 @@ test('the first camp tools let a touch player enclose a room, place sleeping spo
   await tap(page, /^Разметить посевы/);
   await drag({ x: 159, y: 459 }, { x: 159, y: 495 });
   await tap(page, 'Готово');
+  await page.locator('#arrival').tap();
+  await tap(page, /^Складская зона/);
+  await drag({ x: 231, y: 459 }, { x: 304, y: 459 });
+  await tap(page, 'Готово');
   const { state } = await snapshot(page);
   assert.equal(state.scenario, 'pioneers');
   assert.equal(state.tiles.filter(tile => tile.order === 'wall').length, 11);
   assert.equal(state.tiles[C.home - C.W].order, 'door');
   assert.equal(state.tiles.filter(tile => tile.type === 'sleepSpot').length, 3);
   assert.equal(state.tiles.filter(tile => tile.order === 'field').length, 2);
+  assert.equal(state.tiles.filter(tile => tile.stockpile).length, 3);
+  assert.equal(state.tiles[C.home].type, 'grass');
+  assert.deepEqual(state.stacks.map(stack => stack.key), ['wood', 'food', 'meds']);
   assert.equal(state.stock.wood, 32);
   await page.locator('#arrival').tap();
   await page.locator('#sheet-body').getByRole('button', { name: /^Запустить время/ }).tap();
@@ -516,12 +523,12 @@ test('a pending event restores and prevents an unaffordable trade', async t => {
   state.event = 'merchant';
   state.stock.wood = 9;
   const page = await mobile(t, { state, meta });
-  await page.getByRole('heading', { name: 'Меняла у костра' }).waitFor();
+  await page.getByRole('heading', { name: 'Меняла в лагере' }).waitFor();
   await page.keyboard.press('Escape');
   await page.keyboard.press('KeyC');
-  assert.ok(await page.getByRole('heading', { name: 'Меняла у костра' }).isVisible());
+  assert.ok(await page.getByRole('heading', { name: 'Меняла в лагере' }).isVisible());
   assert.ok(await page.getByRole('button', { name: 'Отдать 10 древесины' }).isDisabled());
-  await tap(page, 'Оставить дрова');
+  await tap(page, 'Оставить древесину');
   assert.equal(await page.locator('dialog[open]').count(), 0);
   assert.equal((await snapshot(page)).state.event, null);
   assert.equal((await snapshot(page)).state.stock.wood, 9);
@@ -549,9 +556,9 @@ test('a story choice updates character relationships and the journal', async t =
   state.event = 'story';
   state.story = { kind: 'hearth', ids: [0, 1] };
   const page = await mobile(t, { state, meta });
-  await page.getByRole('heading', { name: 'Вечер у костра' }).waitFor();
+  await page.getByRole('heading', { name: 'Вечер в мастерской' }).waitFor();
   assert.deepEqual(await page.locator('.participant b').allTextContents(), ['Ива', 'Тихон']);
-  await tap(page, /^Выделить дрова на вечер/);
+  await tap(page, /^Дать древесину для работы/);
   const saved = (await snapshot(page)).state;
   assert.equal(saved.stock.wood, 14);
   assert.equal(saved.bonds['0:1'], 3);
@@ -608,7 +615,7 @@ test('forecast opens the wall layout tool without placing a whole building', asy
   const meta = C.emptyMeta();
   const page = await mobile(t, { state: C.create(711, meta, { scenario: 'pioneers' }), meta });
   await tap(page, 'Время и цель экспедиции');
-  await page.getByText('Отопление в мороз').waitFor();
+  await page.locator('.brief-grid').getByText('Склад', { exact: true }).waitFor();
   assert.match(await page.locator('.forecast').innerText(), /День 4\sПохолодание/);
   await tap(page, /^Разметить стены/);
   await page.getByText('Деревянная стена · касание или протяжка').waitFor();
@@ -1060,10 +1067,12 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   const pos = C.home - C.W;
   const wing = pos - C.W;
   state.tiles[wing].type = 'grass';
+  state.tiles[C.home].type = 'sleepSpot';
   for (const person of state.colonists) if (person !== builder) person.dead = true;
   for (const job of Object.keys(C.workTypes)) if (job !== 'build' && job !== 'cook') C.setWorkPriority(state, builder.id, job, 0);
   builder.pos = builder.from = C.home;
   state.stock.food = 1;
+  state.stacks.find(stack => stack.key === 'food').amount = 1;
   state.speed = 3;
 
   const page = await mobile(t, { state, meta: C.emptyMeta() });
