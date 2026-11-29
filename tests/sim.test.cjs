@@ -18,6 +18,23 @@ function play(s, meta, observe = () => {}) {
   return s;
 }
 
+function roomLayout(contents = ['bed', 'bed', 'floor', 'floor']) {
+  const anchor = C.home - 4 * C.W - 1;
+  const plan = [];
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const wall = x === 0 || x === 3 || y === 0 || y === 3;
+    const type = y === 3 && x === 1 ? 'door' : wall ? 'wall' : contents[(y - 1) * 2 + x - 1];
+    plan.push({ pos: anchor + y * C.W + x, type });
+  }
+  return plan;
+}
+
+function queueRoomParts(s, plan) {
+  const boundary = plan.filter(({type}) => ['wall', 'door'].includes(type)).map(({pos}) => pos);
+  assert.equal(C.queuePlacement(s, boundary, 'wall'), 12);
+  for (const {pos, type} of plan) if (type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
+}
+
 test('seeded colony survives saving and restoring without diverging', () => {
   const meta = C.emptyMeta(), original = C.create(711, meta);
   original.pause = false;
@@ -51,10 +68,10 @@ test('settlers get distinct modular looks without changing simulation randomness
 
 test('construction reserves no prepaid resources and charges the builder perk once', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
-  const hut = C.home - C.W;
-  assert.equal(C.setOrder(s, C.home, 'hut'), false);
-  assert.equal(C.setOrder(s, hut, 'hut'), true);
-  assert.equal(C.setOrder(s, hut, 'plot'), false);
+  const table = C.home - C.W;
+  assert.equal(C.setOrder(s, C.home, 'table'), false);
+  assert.equal(C.setOrder(s, table, 'table'), true);
+  assert.equal(C.setOrder(s, table, 'plot'), false);
   assert.equal(s.stock.wood, 18);
   const builder = s.colonists[2];
   s.colonists[0].dead = s.colonists[1].dead = true;
@@ -62,10 +79,9 @@ test('construction reserves no prepaid resources and charges the builder perk on
   builder.perks.push('frugal');
   s.focus = 'build';
   s.pause = false;
-  for (let i = 0; i < 30 && s.tiles[hut].order; i++) C.advance(s, meta);
-  assert.equal(s.tiles[hut].type, 'hut');
-  assert.equal(C.shelters(s), 4);
-  assert.equal(s.stock.wood, 11);
+  for (let i = 0; i < 30 && s.tiles[table].order; i++) C.advance(s, meta);
+  assert.equal(s.tiles[table].type, 'table');
+  assert.equal(s.stock.wood, 16);
   const plot = C.home + C.W - 1;
   assert.equal(C.setOrder(s, plot, 'plot'), true);
   assert.equal(C.setOrder(s, plot, null), true);
@@ -79,11 +95,11 @@ test('a partially built blueprint keeps its materials and progress when the work
   state.colonists[0].dead = state.colonists[1].dead = true;
   builder.pos = C.home;
   state.focus = 'build';
-  state.stock.wood = 10;
-  assert.ok(C.setOrder(state, pos, 'hut'));
+  state.stock.wood = C.builds.kitchen.cost;
+  assert.ok(C.setOrder(state, pos, 'kitchen'));
   state.pause = false;
   until(state, meta, live => live.tiles[pos].buildWork > 0, 10);
-  assert.equal(state.tiles[pos].delivered, 10);
+  assert.equal(state.tiles[pos].delivered, C.builds.kitchen.cost);
   assert.equal(state.stock.wood, 0);
 
   const restored = JSON.parse(JSON.stringify(state));
@@ -92,11 +108,11 @@ test('a partially built blueprint keeps its materials and progress when the work
   until(restored, meta, live => live.tiles[pos].buildWork > progress, 10);
   assert.equal(restored.stock.wood, 0);
   assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 1);
-  assert.equal(restored.stock.wood, 10);
+  assert.equal(restored.stock.wood, C.builds.kitchen.cost);
   assert.equal(restored.tiles[pos].buildWork, undefined);
   assert.equal(restored.colonists[2].task, null);
   assert.equal(C.queuePlacement(restored, [pos], 'cancel'), 0);
-  assert.equal(restored.stock.wood, 10);
+  assert.equal(restored.stock.wood, C.builds.kitchen.cost);
 });
 
 test('a wall blueprint can be replaced by a door before construction', () => {
@@ -138,7 +154,7 @@ test('skill offers have three distinct choices even with a saturated perk pool',
 test('ordinary opening play has time to settle before the first skill offer', () => {
   for (const seed of [0, 12, 42, 711, 712, 9934]) {
     const meta = C.emptyMeta(), state = C.create(seed, meta, { scenario: 'pioneers' });
-    assert.ok(C.setOrder(state, C.home - C.W, 'hut'));
+    assert.ok(C.setOrder(state, C.home - C.W, 'bed'));
     assert.ok(C.setOrder(state, C.home + C.W - 1, 'field'));
     state.pause = false;
     for (let tick = 0; tick < 66; tick++) assert.ok(C.advance(state, meta));
@@ -334,10 +350,11 @@ test('starvation causes a loss and legacy unlocks change later runs', () => {
 
 test('preparing shelter and food works across varied terrain', () => {
   for (const seed of [711, ...Array.from({ length: 24 }, (_, i) => i + 1)]) {
-    const meta = C.emptyMeta(), s = C.create(seed, meta);
-    assert.ok(C.setOrder(s, C.home - C.W, 'hut'));
+    const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
+    queueRoomParts(s, roomLayout(Array(4).fill('sleepSpot')));
     assert.ok(C.setOrder(s, C.home + C.W - 1, 'plot'));
     assert.ok(C.setOrder(s, C.home + C.W * 2, 'plot'));
+    assert.ok(C.setOrder(s, C.home + 2 * C.W - 1, 'field'));
     play(s, meta, colony => {
       assert.ok(Object.values(colony.stock).every(amount => amount >= 0));
       assert.ok(C.living(colony).every(c => !['water', 'tree', 'rock'].includes(colony.tiles[c.pos].type)));
@@ -442,7 +459,7 @@ test('landmarks can be restored into an old save without changing terrain or RNG
     assert.equal(new Set(s.trails.locations.map(entry => entry.pos)).size, 3);
     for (const site of s.trails.locations) {
       assert.equal(C.journeyQuote(s, site.id, 0, 'careful').reason, '');
-      assert.equal(C.setOrder(s, site.pos, 'hut'), false);
+      assert.equal(C.setOrder(s, site.pos, 'wall'), false);
     }
   }
 });
@@ -581,10 +598,11 @@ test('washed-out bridge blocks the trail until the queued repair reconnects it',
   assert.ok(s.log.some(entry => entry.text.includes('Мостки восстановлены')));
 });
 
-test('a severe wind damages the roof, and repairing it restores the missing bed', () => {
+test('a hut from an older save can still be damaged and repaired', () => {
   const meta = C.emptyMeta();
   meta.unlocked.push('severe');
   const s = C.create(711, meta, { mode: 'severe' });
+  s.tiles[C.home - C.W - 1].type = 'hut';
   s.tick = 6 * C.DAY - 1;
   s.pause = false;
   assert.ok(C.advance(s, meta));
@@ -650,15 +668,16 @@ test('winter gate and archive support old metadata, bounded history and a harder
   assert.equal(meta.history.at(-1).seed, 2);
 });
 
-test('forecast suggests one reachable project and respects a queued shelter', () => {
+test('forecast directs new colonies to walls and sleeping spots and keeps food suggestions', () => {
   const s = C.create(711);
   const starting = C.settlementReport(s);
   assert.equal(starting.foodPerDay, 9);
   assert.equal(starting.nextCold, 4);
-  const suggested = C.campSuggestion(s);
-  assert.equal(suggested.type, 'hut');
-  assert.ok(C.setOrder(s, suggested.pos, suggested.type));
-  assert.equal(C.settlementReport(s).bedsQueued, 2);
+  assert.equal(C.campSuggestion(s).type, 'wall');
+  const plan = roomLayout(Array(4).fill('sleepSpot'));
+  for (const {pos, type} of plan) if (type !== 'sleepSpot') s.tiles[pos].type = type;
+  assert.equal(C.campSuggestion(s).type, 'sleepSpot');
+  for (const {pos, type} of plan) if (type === 'sleepSpot') assert.ok(C.setOrder(s, pos, type));
   assert.equal(C.campSuggestion(s).type, 'plot');
 });
 
@@ -703,20 +722,22 @@ test('a reduced ration saves one camp meal, lowers morale and updates the foreca
   assert.equal(C.settlementReport(light).foodPerDay, 9);
 });
 
-test('bedroom plans clear trees and finish across narrow or forested terrain', () => {
+test('independent wall and furniture orders clear trees and finish a bedroom', () => {
   for (const seed of [711, 8, 15, 32, 35, 0xffffffff]) {
     const meta = C.emptyMeta(), s = C.create(seed, meta);
-    const anchor = C.nearbyRoom(s);
-    const plan = C.roomPlan(anchor, s);
+    const plan = roomLayout();
+    s.tiles[plan[0].pos].type = 'tree';
+    s.tiles[plan[2].pos].type = 'tree';
     assert.equal(plan.length, 16);
-    assert.ok(C.queueRoom(s, anchor));
+    queueRoomParts(s, plan);
     assert.equal(s.stock.wood, 18);
     assert.equal(C.indoorBeds(s).length, 0);
     s.pause = false;
     until(s, meta, live => plan.every(({pos}) => !live.tiles[pos].order), 140);
     assert.deepEqual(C.indoorBeds(s), plan.filter(cell => cell.type === 'bed').map(cell => cell.pos));
-    assert.ok(plan.filter(cell => ['bed', 'floor'].includes(cell.type)).every(({pos}) => s.tiles[pos].floor));
-    assert.equal(C.shelters(s), 4);
+    for (const {pos, type} of plan) if (type === 'bed') assert.ok(C.setOrder(s, pos, 'floor'));
+    until(s, meta, live => plan.filter(cell => ['bed', 'floor'].includes(cell.type)).every(({pos}) => live.tiles[pos].floor), 70);
+    assert.equal(C.shelters(s), 2);
   }
 });
 
@@ -725,10 +746,14 @@ test('the empty landing reaches its first night with shelter and sown fields', (
     const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
     assert.equal(C.shelters(s), 0);
     assert.equal(C.landingPlan(s).done, 1);
-    assert.equal(C.queueStarter(s, 'hut').length, 2);
-    assert.equal(C.queueStarter(s, 'field').length, 2);
-    assert.equal(C.queueStarter(s, 'hut').length, 0);
-    assert.equal(C.queueStarter(s, 'field').length, 0);
+    const campsites = roomLayout(['sleepSpot', 'sleepSpot', 'sleepSpot', 'floor']);
+    for (const type of C.legacyBuildings) {
+      assert.equal(C.buildings(s, type), 0);
+      assert.equal(C.setOrder(s, C.home - C.W, type), false);
+    }
+    queueRoomParts(s, campsites);
+    assert.equal(C.shelters(s), 0);
+    assert.equal(C.queuePlacement(s, [C.home + C.W - 1, C.home + 2 * C.W], 'field'), 2);
     assert.equal(s.stock.wood, 32);
     s.pause = false;
     until(s, meta, () => C.landingPlan(s).done === 3, 36);
@@ -738,27 +763,25 @@ test('the empty landing reaches its first night with shelter and sown fields', (
   }
 });
 
-test('storage and hospital templates reuse the room construction queue', () => {
-  for (const [kind, type] of [['storeRoom', 'shelf'], ['medicalRoom', 'hospitalBed']]) {
+test('standalone shelves and hospital beds activate inside a hand-built room', () => {
+  for (const type of ['shelf', 'hospitalBed']) {
     const meta = C.emptyMeta(), s = C.create(711, meta);
     s.stock.wood = 85;
-    const anchor = C.nearbyRoom(s, kind);
-    const plan = C.roomPlan(anchor, s, kind);
+    const plan = roomLayout([type, type, 'floor', 'floor']);
     assert.equal(plan.length, 16);
-    assert.equal(plan.reduce((sum, cell) => sum + C.project(cell.type).cost, 0), C.roomCost(kind));
-    assert.ok(C.queueRoom(s, anchor, kind));
+    queueRoomParts(s, plan);
     s.pause = false;
     until(s, meta, () => plan.every(({pos}) => !s.tiles[pos].order), 88);
     const furnishing = C.indoorFurniture(s, type);
     assert.equal(furnishing.length, 2);
-    assert.ok(furnishing.every(pos => s.tiles[pos].floor));
+    assert.ok(furnishing.every(pos => !s.tiles[pos].floor));
+    if (type === 'shelf') assert.equal(C.floodLoss(s), 2);
   }
 });
 
 test('dismantling an ordinary wall opens the room and removes its beds from shelter capacity', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
-  const anchor = C.nearbyRoom(s);
-  const plan = C.roomPlan(anchor, s);
+  const plan = roomLayout();
   for (const { pos, type } of plan) {
     s.tiles[pos].type = type === 'floor' ? 'grass' : type;
     s.tiles[pos].floor = type === 'bed' || type === 'floor';
@@ -771,18 +794,18 @@ test('dismantling an ordinary wall opens the room and removes its beds from shel
   s.pause = false;
   until(s, meta, live => live.tiles[entrance].type === 'door', 35);
   assert.equal(C.indoorBeds(s).length, 2);
-  const wall = plan.find(cell => cell.pos === anchor + 1).pos;
+  const wall = plan[1].pos;
   assert.equal(s.tiles[wall].type, 'wall');
   assert.ok(C.setOrder(s, wall, 'dismantle'));
   s.pause = false;
   until(s, meta, live => live.tiles[wall].type === 'grass', 40);
   assert.equal(C.indoorBeds(s).length, 0);
-  assert.equal(C.shelters(s), 2);
+  assert.equal(C.shelters(s), 0);
 });
 
 test('an accessible dining table gives a mood bonus only inside an enclosed room', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
-  const plan = C.roomPlan(C.nearbyRoom(s), s);
+  const plan = roomLayout();
   for (const { pos, type } of plan) s.tiles[pos].type = type === 'floor' ? 'table' : type;
   const outdoors = JSON.parse(JSON.stringify(s));
   outdoors.tiles[plan[1].pos].type = 'grass';
@@ -1113,7 +1136,7 @@ test('the stonecutting bench supplies block walls and tiled floors automatically
 
 test('a roofed shelf preserves food and a reachable hospital bed improves care', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
-  const room = C.roomPlan(C.nearbyRoom(s), s);
+  const room = roomLayout();
   const beds = room.filter(tile => tile.type === 'bed');
   const hospital = beds[0].pos, shelf = beds[1].pos;
   for (const {pos, type} of room) s.tiles[pos].type = type === 'floor' ? 'grass' : type;
@@ -1151,7 +1174,7 @@ test('the new valley areas migrate once and have reachable work sites', () => {
 
 test('a copper stove heats only an enclosed room even with mixed wall materials', () => {
   const state = C.create(711);
-  const plan = C.roomPlan(C.nearbyRoom(state), state);
+  const plan = roomLayout();
   const stove = plan.find(cell => cell.type === 'floor').pos;
   const bedPositions = plan.filter(cell => cell.type === 'bed').map(cell => cell.pos);
   const wall = plan[1].pos;
