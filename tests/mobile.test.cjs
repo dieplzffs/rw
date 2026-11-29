@@ -5,7 +5,8 @@ const { pathToFileURL } = require('node:url');
 const { resolve } = require('node:path');
 const { chromium, devices } = require('playwright');
 const preview = require('../preview.cjs');
-const C = require('../Colony/Web/sim.js');
+const Sim = require('../Colony/Web/sim.js');
+const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
 
 const key = 'amber-hollow-v1';
 const server = preview();
@@ -48,6 +49,8 @@ test('a fresh install generates and saves its own map before the first move', as
   assert.equal(a.tick, 0);
   assert.equal(b.tick, 0);
   assert.notEqual(a.seed, b.seed);
+  assert.equal(a.mapVersion, 2);
+  assert.equal(b.mapVersion, 2);
   assert.notDeepEqual(a.tiles.map(tile => tile.type), b.tiles.map(tile => tile.type));
   await first.reload();
   const restored = (await snapshot(first)).state;

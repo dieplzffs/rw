@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const C = require('../Colony/Web/sim.js');
+const Sim = require('../Colony/Web/sim.js');
+const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
 const T = require('../Colony/Web/trail.js');
 
 function play(s, meta, observe = () => {}) {
@@ -34,6 +35,72 @@ function queueRoomParts(s, plan) {
   assert.equal(C.queuePlacement(s, boundary, 'wall'), 12);
   for (const {pos, type} of plan) if (type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
 }
+
+test('procedural maps move the camp, river and points of interest while keeping both banks reachable', () => {
+  const starts = new Set(), biomes = new Set(), rivers = new Set(), sites = new Set();
+  for (const seed of [0, 1, 28, 42, 711, 712, 716055, 0xffffffff]) {
+    const state = Sim.create(seed, C.emptyMeta(), { scenario: 'pioneers' });
+    assert.equal(state.mapVersion, 2);
+    const camp = Sim.campPosition(state);
+    starts.add(camp);
+    biomes.add(state.tiles[camp].biome);
+    rivers.add(state.tiles.slice(0, C.W).findIndex(tile => tile.type === 'water'));
+    sites.add(state.landmarkSites.pond);
+    assert.equal(state.tiles[camp].type, 'fire');
+    assert.equal(C.mapSites(state).length, 13);
+    assert.equal(state.trails.locations.length, 3);
+    const landing = state.trails.locations.find(site => site.id === 'landing').pos;
+    assert.ok(Sim.findPath(state, camp, landing).some(pos => state.tiles[pos].type === 'bridge'));
+    for (const [id, site] of Object.entries(state.outposts)) {
+      assert.ok(C.distance(camp, site.pos) >= 23);
+      assert.ok(Sim.findPath(state, camp, site.pos, id === 'outlandRuins'), id);
+    }
+    const code = Sim.codeFor(seed, state.mapVersion);
+    const decoded = Sim.mapFromCode(code);
+    assert.deepEqual(decoded, { seed, mapVersion: 2 });
+    const replay = Sim.create(decoded.seed, C.emptyMeta(), { ...decoded, scenario: 'pioneers' });
+    assert.deepEqual(replay.tiles, state.tiles);
+    assert.deepEqual(replay.trails, state.trails);
+    assert.ok(C.journeyQuote(state, 'landing', 0, 'quick').walk);
+    state.event = 'flood';
+    assert.ok(C.chooseEvent(state, 1));
+    assert.equal(C.journeyQuote(state, 'landing', 0, 'quick').walk, null);
+  }
+  for (const set of [starts, biomes, rivers, sites]) assert.ok(set.size >= 4);
+  assert.deepEqual(Sim.mapFromCode('JR'), { seed: 711, mapVersion: 1 });
+});
+
+test('hierarchical routes stay contiguous when crossing or blocking a cluster entrance', () => {
+  const state = { mapVersion: 2, tiles: Array.from({ length: C.W * C.H }, () => ({ type: 'grass' })) };
+  const barrier = 12;
+  for (let y = 0; y < C.H; y++) state.tiles[y * C.W + barrier].type = 'wall';
+  const start = C.W * 10 + 2, goal = C.W * 10 + 53;
+  const check = y => {
+    const crossing = C.W * y + barrier;
+    state.tiles[crossing].type = 'door';
+    const path = Sim.findPath(state, start, goal);
+    assert.equal(path.at(-1), goal);
+    assert.ok(path.includes(crossing));
+    assert.ok(path.every((pos, i) => C.distance(pos, i ? path[i - 1] : start) === 1 && state.tiles[pos].type !== 'wall'));
+    state.tiles[crossing].type = 'wall';
+    assert.equal(Sim.findPath(state, start, goal), null);
+  };
+  check(12);
+  check(40);
+});
+
+test('an ordinary opening tree takes about nine seconds of active work on a new map', () => {
+  const meta = C.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const worker = state.colonists[0], pos = state.camp - C.W;
+  for (const person of state.colonists.slice(1)) person.dead = true;
+  state.tiles[pos].type = 'tree';
+  worker.pos = state.camp;
+  worker.task = { job: 'wood', pos, path: [], work: 0 };
+  state.pause = false;
+  until(state, meta, live => live.tiles[pos].type === 'stump', 12);
+  assert.equal(state.tick, 7);
+  assert.equal(state.tick * Sim.tickDuration(state), 8750);
+});
 
 test('seeded colony survives saving and restoring without diverging', () => {
   const meta = C.emptyMeta(), original = C.create(711, meta);
