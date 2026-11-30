@@ -608,6 +608,8 @@ test('a hand-built barricade keeps the route open but a raider crosses only afte
   assert.ok(C.takeEffects(state).some(e => e.kind === 'barricade' && e.pos === hurdle));
   const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
   C.expandSave(restored);
+  assert.ok(restored.animals[0].appearance, 'older raiders with missing appearance load with an original sprite');
+  assert.ok(restored.animals[0].color);
   assert.ok(C.advance(restored, meta));
   assert.equal(restored.animals[0].pos, pos);
   assert.ok(C.advance(restored, meta));
