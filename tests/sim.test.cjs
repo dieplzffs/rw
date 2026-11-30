@@ -602,6 +602,33 @@ test('a trained cook leaves two physical meals and a diner can carry one to the 
   assert.equal(saved.colonists[0].hunger, 14);
 });
 
+test('a kitchen can pause cooking and resume to fill a saved two-meal reserve', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [cook, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  for (const job of Object.keys(C.workTypes)) if (job !== 'cook') C.setWorkPriority(state, cook.id, job, 0);
+  const pos = C.home - C.W;
+  state.tiles[pos].type = 'kitchen';
+  state.stock.food = 4;
+  state.pause = false;
+  cook.pos = C.home;
+  cook.task = { job: 'cook', pos, path: [], work: 2 };
+  assert.equal(C.kitchenMealTarget(state, pos), 1);
+  assert.ok(C.setMealPolicy(state, pos, 'paused'));
+  assert.ok(C.advance(state, meta));
+  assert.equal(cook.task, null);
+  assert.equal(state.stock.food, 4);
+  assert.equal(C.mealCount(state), 0);
+  assert.ok(C.setMealPolicy(state, pos, 'reserve'));
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  assert.equal(C.kitchenMealTarget(restored, pos), 2);
+  until(restored, meta, live => C.mealCount(live) === 2, 15);
+  assert.ok(C.advance(restored, meta));
+  assert.equal(restored.colonists[0].task?.job, undefined);
+  assert.equal(restored.stock.food, 2);
+});
+
 test('saved meals become capped item stacks, get hauled without mixing and are collected one at a time', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const [person, helper, last] = state.colonists;
@@ -1661,6 +1688,68 @@ test('a full or incompatible stockpile leaves loose cargo in place and freeing a
   assert.equal(C.stackAt(s, newCell), undefined);
   assert.equal(s.stock.stone, 0);
   assert.deepEqual(s.piles, [{ pos: newCell, key: 'stone', amount: 7 }]);
+});
+
+test('older stockpile markings load as contiguous zones and nearby new zones stay separate', () => {
+  const state = C.create(711), root = C.home - C.W;
+  const old = [root, root + 1, root + 2 * C.W];
+  for (const pos of old) state.tiles[pos].stockpile = true;
+  delete state.nextStockpileId;
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  assert.deepEqual(C.stockpileCells(restored, root), old.slice(0, 2));
+  assert.deepEqual(C.stockpileCells(restored, old[2]), [old[2]]);
+  assert.equal(C.queuePlacement(restored, [root + 2], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(restored, root, 'food', true));
+  assert.equal(restored.tiles[root + 1].stockpileFilter, 'food');
+  assert.equal(restored.tiles[root + 1].stockpilePriority, true);
+  assert.equal(restored.tiles[root + 2].stockpileFilter, undefined);
+  assert.equal(restored.tiles[root + 2].stockpilePriority, undefined);
+});
+
+test('priority stockpiles fill first and overflow uses a compatible standard zone', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  const normal = C.home - C.W, priority = C.home + 2 * C.W + 1;
+  assert.equal(C.queuePlacement(state, [normal], 'stockpile'), 1);
+  assert.equal(C.queuePlacement(state, [priority], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, priority, 'food', true));
+  state.stacks.push({ pos: priority, key: 'food', amount: 74 });
+  state.stock.food = 74;
+  worker.carry = { key: 'food', amount: 5 };
+  worker.pos = worker.from = normal;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(worker.task.pos, priority);
+  until(state, meta, () => !worker.carry, 20);
+  assert.equal(C.stackAt(state, priority).amount, 75);
+  assert.deepEqual(C.stackAt(state, normal), { pos: normal, key: 'food', amount: 4 });
+});
+
+test('changing a filter reroutes carried goods and moves incompatible stored stacks after reload', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  for (const job of Object.keys(C.workTypes)) if (job !== 'haul') C.setWorkPriority(state, worker.id, job, 0);
+  const wrong = C.home - C.W, target = C.home + C.W - 1;
+  assert.equal(C.queuePlacement(state, [wrong], 'stockpile'), 1);
+  assert.equal(C.queuePlacement(state, [target], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, target, 'materials', false));
+  state.stacks.push({ pos: wrong, key: 'wood', amount: 8 });
+  state.stock.wood = 8;
+  worker.carry = { key: 'wood', amount: 5 };
+  worker.task = { job: 'deliver', pos: wrong, amount: 5, path: [wrong] };
+  assert.ok(C.setStockpileRules(state, wrong, 'food', true));
+  assert.equal(worker.task, null);
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  restored.pause = false;
+  until(restored, meta, s => C.stackAt(s, target)?.amount === 13, 40);
+  assert.deepEqual(C.stackAt(restored, target), { pos: target, key: 'wood', amount: 13 });
+  assert.equal(C.stackAt(restored, wrong), undefined);
+  assert.equal(restored.stock.wood, 13);
+  assert.deepEqual(restored.piles, []);
 });
 
 test('legacy piles split by type and stack limit without changing existing usable stock', () => {

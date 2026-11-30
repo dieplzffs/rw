@@ -236,6 +236,31 @@ test('full-screen map keeps the roster, objective and hidden HUD accessible', as
   assert.equal(await page.locator('#immersive').getAttribute('aria-pressed'), 'false');
 });
 
+test('a phone player can set rules for one stockpile without changing the adjoining zone', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const zone = C.home - C.W;
+  assert.equal(C.queuePlacement(state, [zone, zone + 1], 'stockpile'), 2);
+  assert.equal(C.queuePlacement(state, [zone + 2], 'stockpile'), 1);
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(195, 386);
+  await page.getByRole('heading', { name: 'Складская зона' }).waitFor();
+  await tap(page, 'Еда и блюда');
+  await tap(page, 'Сначала сюда');
+  const priority = page.getByRole('button', { name: 'Сначала сюда' });
+  assert.equal(await priority.getAttribute('aria-pressed'), 'true');
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[zone + 1].stockpileFilter, 'food');
+  assert.equal(saved.tiles[zone + 1].stockpilePriority, true);
+  assert.equal(saved.tiles[zone + 2].stockpileFilter, undefined);
+  await page.reload();
+  await page.touchscreen.tap(231, 386);
+  assert.equal(await page.getByRole('button', { name: 'Еда и блюда' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await priority.getAttribute('aria-pressed'), 'true');
+  await tap(page, 'Закрыть');
+  await page.touchscreen.tap(268, 386);
+  assert.equal(await page.getByRole('button', { name: 'Любые припасы' }).getAttribute('aria-pressed'), 'true');
+});
+
 test('building can be queued from a selected tile without a second map tap', async t => {
   const page = await mobile(t);
   const map = await page.locator('#world').boundingBox();
@@ -1172,6 +1197,24 @@ test('a double portion draws a readable perk callout on the mobile map', async t
   await page.waitForFunction(() => window.drawnLabels.has('Две миски!'));
   await tap(page, 'Пауза');
   assert.equal(C.mealCount((await snapshot(page)).state), 2);
+});
+
+test('a phone player can set a meal reserve from either half of a kitchen', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const kitchen = C.home - C.W, wing = kitchen - C.W;
+  Object.assign(state.tiles[kitchen], { type: 'kitchen', rotation: 3 });
+  Object.assign(state.tiles[wing], { type: 'kitchenPart', kitchenLink: 3 });
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(195, 350);
+  await tap(page, '2 на человека');
+  await page.getByText(/Готовые блюда: 0 \/ 6/).waitFor();
+  assert.equal((await snapshot(page)).state.tiles[kitchen].mealPolicy, 'reserve');
+  await page.reload();
+  await page.touchscreen.tap(195, 386);
+  assert.equal(await page.getByRole('button', { name: '2 на человека' }).getAttribute('aria-pressed'), 'true');
+  await tap(page, 'Готовка выключена');
+  await page.getByText('Готовка приостановлена.').waitFor();
+  assert.equal((await snapshot(page)).state.tiles[kitchen].mealPolicy, 'paused');
 });
 
 test('a rabbit hunt draws the combat windup and strike with a short fall', async t => {
