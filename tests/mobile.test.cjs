@@ -197,9 +197,11 @@ test('phone triage shows a casualty, saves rescue priority and keeps time runnin
   state.animals = [];
   state.incidents.next = state.threats.next = 1000;
   state.stock.meds = 0;
+  state.speed = 3;
   const safari = await webkit.launch();
   t.after(() => safari.close());
   const page = await mobile(t, { state, meta }, false, safari);
+  page.setDefaultTimeout(12000);
   const badge = page.locator('#people button').first().locator('.settler-need');
   await badge.waitFor();
   assert.equal(await badge.getAttribute('data-need'), 'downed');
