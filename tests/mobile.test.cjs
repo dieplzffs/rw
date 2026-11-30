@@ -402,6 +402,53 @@ test('a phone player can build a gear bench, equip a settler and leave the shiel
   assert.equal(saved.piles.find(pile => pile.key === 'gear-buckler').amount, 1);
 });
 
+test('a phone player strips a deceased settler, digs a grave and finds it after reload', { timeout: 35000 }, async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [person, worker] = state.colonists, key = C.bodyKey(person), pos = C.home - C.W, grave = pos + 1;
+  for (let y = -4; y <= 2; y++) for (let x = -4; x <= 4; x++) {
+    state.tiles[C.home + y * C.W + x] = { type: 'grass', variant: 0 };
+  }
+  Object.assign(person, { pos, from: pos, hp: .3, hunger: 80, gear: 'buckler' });
+  worker.pos = worker.from = C.home;
+  C.setWorkPriority(state, worker.id, 'haul', 1);
+  state.stock.food = 75;
+  state.speed = 7;
+  state.threats.next = state.incidents.next = 10000;
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Запустить время');
+  await page.locator('#people .dead').first().waitFor();
+  await tap(page, 'Пауза');
+  await page.touchscreen.tap(195, 386);
+  await page.getByRole('heading', { name: person.name + ' · тело' }).waitFor();
+  await page.getByText('Снаряжение · Круглый щит', { exact: true }).waitFor();
+  await tap(page, /^Раздеть /);
+  assert.equal((await snapshot(page)).state.colonists[0].body.order, 'strip');
+  await page.reload();
+  await page.touchscreen.tap(195, 386);
+  await page.getByText(/^Раздеть · /).waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText('Одежда снята', { exact: true }).waitFor();
+  await tap(page, 'Пауза');
+  const stripped = (await snapshot(page)).state;
+  assert.ok(stripped.piles.some(pile => pile.key === key));
+  const recovered = [...stripped.piles, ...stripped.stacks, ...stripped.colonists.map(c => c.carry)];
+  for (const item of ['clothing', 'gear-buckler']) assert.ok(recovered.some(cargo => cargo?.key === item));
+
+  await tap(page, /^Разметить могилу /);
+  await page.touchscreen.tap(231, 386);
+  assert.equal((await snapshot(page)).state.tiles[grave].order, 'grave');
+  await tap(page, 'Готово');
+  await page.touchscreen.tap(195, 386);
+  await tap(page, /^Похоронить /);
+  await tap(page, 'Запустить время');
+  await page.getByText('Похоронен', { exact: true }).waitFor({ timeout: 12000 });
+  await tap(page, 'Пауза');
+  await page.reload();
+  await page.touchscreen.tap(231, 386);
+  await page.getByText('Здесь покоится ' + person.name + '.', { exact: true }).waitFor();
+  assert.equal(C.bodyLocation((await snapshot(page)).state, key), null);
+});
+
 test('touch drag and pinch move the map without opening a tile sheet', async t => {
   const page = await mobile(t);
   const canvas = page.locator('#world');

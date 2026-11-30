@@ -1610,6 +1610,76 @@ test('gear orders craft physical items, survive a reload and reuse gear after a 
   assert.equal(fighter.gear, undefined);
 });
 
+test('a settler leaves an identifiable body, equipment can be recovered, and burial survives a compact save', () => {
+  const engine = Sim.forMap(3), meta = engine.emptyMeta();
+  let state = engine.create(711, meta, { scenario: 'pioneers' });
+  const camp = state.camp, death = camp - engine.W, materials = death + 2, storage = death + 3, grave = death - 2;
+  for (let y = -3; y <= 2; y++) for (let x = -4; x <= 4; x++) {
+    state.tiles[camp + y * engine.W + x] = { type: 'grass', variant: 0 };
+  }
+  const [victim, worker, builder] = state.colonists, key = engine.bodyKey(victim);
+  Object.assign(victim, { pos: death, from: death, hp: .3, hunger: 80, gear: 'buckler', carry: { key: 'wood', amount: 3 } });
+  worker.pos = worker.from = death + 1;
+  assert.ok(engine.setWorkPriority(state, worker.id, 'haul', 1));
+  engine.setWorkPriority(state, builder.id, 'haul', 0);
+  state.threats.next = state.incidents.next = 10000;
+  state.stock.food = 80;
+  state.pause = false;
+  assert.ok(engine.advance(state, meta));
+  assert.ok(victim.dead);
+  assert.equal(engine.bodyLocation(state, key).pos, death);
+  assert.deepEqual(victim.body, { clothed: true, gear: 'buckler' });
+  assert.ok(state.piles.some(item => item.pos === death && item.key === 'wood' && item.amount === 3));
+  assert.ok(!state.piles.some(item => item.key === 'gear-buckler'));
+  assert.equal(engine.carcassCount(state), 0);
+
+  assert.equal(engine.queuePlacement(state, [materials], 'stockpile'), 1);
+  for (let tick = 0; tick < 4; tick++) assert.ok(engine.advance(state, meta));
+  assert.equal(engine.bodyLocation(state, key).pos, death);
+  assert.equal(engine.queuePlacement(state, [storage], 'stockpile'), 1);
+  assert.ok(engine.setStockpileRules(state, storage, 'bodies', false));
+  until(state, meta, s => engine.bodyLocation(s, key)?.carrier?.id === worker.id);
+  const reload = s => Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  state = reload(state);
+  Sim.expandSave(state);
+  until(state, meta, s => engine.bodyLocation(s, key)?.stored);
+  assert.equal(engine.bodyLocation(state, key).pos, storage);
+  assert.ok(engine.setBodyOrder(state, key, 'strip'));
+  until(state, meta, s => !engine.bodyOwner(s, key).body.clothed);
+  assert.equal(engine.bodyOwner(state, key).body.gear, undefined);
+  assert.ok(state.piles.some(item => item.key === 'clothing' && item.amount === 1));
+  assert.equal(engine.setBodyOrder(state, key, 'strip'), false);
+  assert.ok(engine.setEquipmentOrder(state, worker.id, 'buckler'));
+  until(state, meta, s => s.colonists.find(c => c.id === worker.id).gear === 'buckler');
+
+  assert.ok(engine.setOrder(state, grave, 'grave'));
+  assert.ok(engine.setBodyOrder(state, key, 'bury'));
+  until(state, meta, s => engine.bodyLocation(s, key)?.carrier?.id === worker.id);
+  assert.ok(engine.setBodyOrder(state, key, null));
+  assert.equal(engine.bodyLocation(state, key).carrier, undefined);
+  assert.ok(engine.setBodyOrder(state, key, 'bury'));
+  until(state, meta, s => s.tiles[grave].buried === victim.id);
+  assert.equal(engine.bodyLocation(state, key), null);
+  assert.equal(engine.canPlace(state, grave, 'dismantle'), false);
+  state = reload(state);
+  Sim.expandSave(state);
+  assert.equal(engine.bodyOwner(state, key).body.grave, grave);
+  assert.equal(state.tiles[grave].buried, victim.id);
+  assert.equal(engine.bodyLocation(state, key), null);
+});
+
+test('an old save gains one body for an already deceased settler even on an occupied cell', () => {
+  const state = C.create(711), person = state.colonists[0];
+  person.dead = true;
+  person.hp = 0;
+  const key = C.bodyKey(person);
+  state.stacks.push({ pos: person.pos, key: 'clothing', amount: 1 });
+  C.expandSave(state);
+  C.expandSave(state);
+  assert.deepEqual(state.piles.filter(item => item.key === key), [{ pos: person.pos, key, amount: 1 }]);
+  assert.equal(C.stackAt(state, person.pos).key, 'clothing');
+});
+
 test('canceling an in-progress equipment request saves its materials', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const [worker, ...others] = state.colonists;
