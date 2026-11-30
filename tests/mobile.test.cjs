@@ -1254,6 +1254,30 @@ test('a phone player can clear a berry bush through Orders and cut wild herbs fr
   assert.equal((await snapshot(page)).state.tiles[herbs].order, 'clearPlants');
 });
 
+test('Chop Wood in Orders marks trees by touch drag and has a keyboard shortcut', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const first = C.home - C.W, second = first + 2, third = first + 3;
+  for (const pos of [first, second, third]) state.tiles[pos] = { type: 'tree', variant: 0 };
+  state.tiles[first + 1] = { type: 'grass', variant: 5 };
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Приказы');
+  await tap(page, 'Рубить деревья');
+  const client = await page.context().newCDPSession(page);
+  await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 386 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 268, y: 386 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.getByText('Деревья отмечены · 2').waitFor();
+  const before = (await snapshot(page)).state.tiles;
+  assert.equal(before[first].order, 'wood');
+  assert.equal(before[second].order, 'wood');
+  assert.equal(before[first + 1].order, undefined);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('KeyH');
+  await page.touchscreen.tap(304, 386);
+  assert.equal((await snapshot(page)).state.tiles[third].order, 'wood');
+});
+
 test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   const builder = state.colonists.find(person => person.job === 'build');

@@ -542,6 +542,31 @@ test('clearing an area removes wild plants and leaves the ground available for b
   assert.equal(C.queuePlacement(state, [tree, bush, herbs, reeds], 'wall'), 4);
 });
 
+test('chop orders mark reachable trees and work inward from the edge of a grove', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const edge = C.home - C.W, interior = edge - C.W, bush = edge + 1, herbs = bush + 1;
+  for (const pos of [edge, interior, interior - C.W, interior - 1, interior + 1]) {
+    state.tiles[pos] = { type: 'tree', variant: 0 };
+  }
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  state.tiles[herbs] = { type: 'wildHerbs', variant: 0 };
+  for (const person of state.colonists.slice(1)) person.dead = true;
+  const worker = state.colonists[0];
+  worker.pos = worker.from = C.home;
+  assert.ok(C.setWorkPriority(state, worker.id, 'haul', 0));
+  state.stock.wood = 50;
+
+  assert.deepEqual(C.placementCells(state, [interior], 'chopArea'), []);
+  assert.equal(C.queuePlacement(state, [interior, edge, edge, bush, herbs], 'chopArea'), 2);
+  assert.equal(C.queuePlacement(state, [interior, edge], 'chopArea'), 0);
+  assert.equal(state.tiles[bush].order, undefined);
+  assert.equal(state.tiles[herbs].order, undefined);
+  state.pause = false;
+  until(state, meta, s => s.tiles[interior].type === 'stump', 32);
+  assert.equal(state.tiles[edge].type, 'stump');
+  assert.deepEqual(state.piles.filter(pile => pile.key === 'wood').map(pile => pile.pos), [edge, interior]);
+});
+
 test('a kitchen blueprint clears both plant-covered cells and cancellation releases both orders', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const anchor = C.home - C.W, wing = anchor + 1, bed = anchor - 1;
