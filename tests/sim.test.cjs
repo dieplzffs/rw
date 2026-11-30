@@ -1707,6 +1707,69 @@ test('older stockpile markings load as contiguous zones and nearby new zones sta
   assert.equal(restored.tiles[root + 2].stockpilePriority, undefined);
 });
 
+test('stockpile expansion inherits rules and trimming preserves cargo and the neighboring zone', () => {
+  const state = C.create(711), root = C.home - C.W, wing = root + 1, neighbor = root + 2;
+  assert.equal(C.queuePlacement(state, [root], 'stockpile'), 1);
+  assert.equal(C.queuePlacement(state, [neighbor], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, root, 'food', true));
+  const zone = C.zoneAt(state, root);
+  state.piles.push({ pos: wing, key: 'wood', amount: 4 });
+  assert.deepEqual(C.zoneEditCells(state, [root, wing, neighbor, neighbor + 1], zone, true), [wing]);
+  assert.equal(C.editZone(state, [root, wing, neighbor, neighbor + 1], zone, true), 1);
+  assert.equal(state.tiles[wing].stockpileFilter, 'food');
+  assert.equal(state.tiles[wing].stockpilePriority, true);
+  assert.equal(C.stackAt(state, wing), undefined);
+  assert.deepEqual(state.piles, [{ pos: wing, key: 'wood', amount: 4 }]);
+  state.stacks.push({ pos: root, key: 'food', amount: 4 });
+  const food = state.stock.food;
+  const worker = state.colonists[0];
+  worker.carry = { key: 'food', amount: 2 };
+  worker.task = { job: 'deliver', pos: root, amount: 2, path: [root] };
+  assert.equal(C.editZone(state, [root, neighbor, root], zone, false), 1);
+  assert.equal(C.zoneAt(state, root), null);
+  assert.deepEqual(C.stockpileCells(state, wing), [wing]);
+  assert.deepEqual(C.stockpileCells(state, neighbor), [neighbor]);
+  assert.equal(state.stock.food, food - 4);
+  assert.deepEqual(state.piles.find(pile => pile.pos === root), { pos: root, key: 'food', amount: 4 });
+  assert.equal(worker.task, null);
+  assert.deepEqual(worker.carry, { key: 'food', amount: 2 });
+  assert.equal(C.editZone(state, C.zoneCells(state, zone), zone, false), 1);
+  assert.equal(C.editZone(state, [root], zone, true), 0);
+});
+
+test('growing zones migrate, expand across clearable ground and cancel only removed cells', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const first = C.home + C.W - 1, pending = first + C.W, orchard = pending + 1, tree = pending - 1;
+  Object.assign(state.tiles[first], { type: 'field', ready: 18 });
+  Object.assign(state.tiles[pending], { type: 'grass', order: 'field' });
+  Object.assign(state.tiles[orchard], { type: 'plot', ready: 25 });
+  Object.assign(state.tiles[tree], { type: 'tree', order: undefined });
+  delete state.nextFieldZoneId;
+  const restored = JSON.parse(JSON.stringify(state));
+  C.expandSave(restored);
+  const zone = C.zoneAt(restored, first);
+  assert.deepEqual(C.zoneCells(restored, zone), [first, pending]);
+  assert.equal(C.editZone(restored, [tree, orchard], zone, true), 1);
+  assert.equal(restored.tiles[tree].afterCut, 'field');
+  assert.deepEqual(C.zoneAt(restored, tree), zone);
+  assert.equal(C.editZone(restored, [first, tree, orchard], zone, false), 2);
+  assert.equal(restored.tiles[first].type, 'grass');
+  assert.equal(restored.tiles[first].ready, undefined);
+  assert.equal(restored.tiles[tree].type, 'tree');
+  assert.equal(restored.tiles[tree].order, undefined);
+  assert.equal(restored.tiles[tree].afterCut, undefined);
+  assert.equal(restored.tiles[orchard].type, 'plot');
+  assert.deepEqual(C.zoneCells(restored, zone), [pending]);
+  assert.ok(C.setOrder(restored, tree, 'wood'));
+  assert.equal(C.editZone(restored, [tree], zone, true), 1);
+  assert.equal(C.editZone(restored, [tree], zone, false), 1);
+  assert.equal(restored.tiles[tree].order, 'wood');
+  assert.equal(restored.tiles[tree].afterCut, undefined);
+  restored.pause = false;
+  until(restored, meta, s => s.tiles[pending].type === 'field', 25);
+  assert.deepEqual(C.zoneAt(restored, pending), zone);
+});
+
 test('priority stockpiles fill first and overflow uses a compatible standard zone', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const [worker, ...others] = state.colonists;

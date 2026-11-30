@@ -261,6 +261,65 @@ test('a phone player can set rules for one stockpile without changing the adjoin
   assert.equal(await page.getByRole('button', { name: 'Любые припасы' }).getAttribute('aria-pressed'), 'true');
 });
 
+test('touch expansion, trimming and deletion edit only the selected stockpile', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const root = C.home - C.W, adjacent = root + 3;
+  assert.equal(C.queuePlacement(state, [root], 'stockpile'), 1);
+  assert.equal(C.queuePlacement(state, [adjacent], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, root, 'materials', true));
+  const page = await mobile(t, { state, meta });
+  const client = await page.context().newCDPSession(page);
+  const drag = async (from, to) => {
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [to] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await page.touchscreen.tap(195, 386);
+  await tap(page, 'Расширить зону');
+  await drag({ x: 195, y: 386 }, { x: 268, y: 386 });
+  await tap(page, 'Готово');
+  let saved = (await snapshot(page)).state;
+  assert.deepEqual(C.stockpileCells(saved, root), [root, root + 1, root + 2]);
+  assert.equal(saved.tiles[root + 2].stockpileFilter, 'materials');
+  assert.equal(saved.tiles[root + 2].stockpilePriority, true);
+  await page.touchscreen.tap(268, 386);
+  await tap(page, 'Сократить зону');
+  await drag({ x: 231, y: 386 }, { x: 304, y: 386 });
+  await tap(page, 'Готово');
+  saved = (await snapshot(page)).state;
+  assert.deepEqual(C.stockpileCells(saved, root), [root]);
+  assert.equal(saved.tiles[adjacent].stockpile, true);
+  await page.touchscreen.tap(195, 386);
+  await tap(page, 'Удалить зону');
+  assert.equal((await snapshot(page)).state.tiles[root].stockpile, true);
+  await tap(page, 'Да, удалить');
+  saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[root].stockpile, undefined);
+  assert.equal(saved.tiles[adjacent].stockpile, true);
+});
+
+test('a planned growing zone can be expanded and removed by touch before sowing', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const root = C.home + C.W - 1, wing = root + C.W;
+  assert.equal(C.queuePlacement(state, [root], 'field'), 1);
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(159, 459);
+  await page.getByRole('heading', { name: 'Посевная зона' }).waitFor();
+  await tap(page, 'Расширить зону');
+  await page.touchscreen.tap(159, 495);
+  await tap(page, 'Готово');
+  let saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[wing].order, 'field');
+  assert.equal(saved.tiles[wing].fieldZoneId, saved.tiles[root].fieldZoneId);
+  await page.reload();
+  await page.touchscreen.tap(159, 495);
+  await tap(page, 'Удалить зону');
+  await tap(page, 'Да, удалить');
+  saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[root].order, undefined);
+  assert.equal(saved.tiles[wing].order, undefined);
+});
+
 test('building can be queued from a selected tile without a second map tap', async t => {
   const page = await mobile(t);
   const map = await page.locator('#world').boundingBox();
