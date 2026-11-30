@@ -1356,6 +1356,86 @@ test('dismantling an ordinary wall opens the room and removes its beds from shel
   assert.equal(C.shelters(s), 0);
 });
 
+test('doors open before a settler crosses and respect the saved hold-open setting', () => {
+  const meta = C.emptyMeta(), engine = Sim.forMap(3);
+  let state = engine.create(711, meta, { scenario: 'pioneers' });
+  const origin = state.camp, door = origin - engine.W, far = door - engine.W;
+  state.tiles[door].type = 'door';
+  const prepare = (from, pos) => {
+    const person = state.colonists[0];
+    person.pos = person.from = from;
+    person.drafted = true;
+    assert.ok(engine.orderMove(state, person.id, pos));
+  };
+  for (const person of state.colonists) person.drafted = true;
+  state.animals = [];
+  state.pause = false;
+  const tile = () => state.tiles[door];
+  const tick = () => assert.ok(engine.advance(state, meta));
+  prepare(origin, far);
+  assert.equal(engine.doorAmount(state, door, 0), 0);
+  tick();
+  assert.equal(state.colonists[0].pos, door);
+  assert.equal(engine.settlerStride(state, state.colonists[0], .2), 0);
+  assert.ok(engine.doorAmount(state, door, .2) > 0);
+  assert.equal(engine.doorAmount(state, door, .3), 1);
+  assert.ok(engine.takeEffects(state).some(event => event.kind === 'doorOpen'));
+  tick();
+  assert.equal(state.colonists[0].pos, far);
+  assert.equal(tile().doorOpen, true);
+  tick();
+  assert.equal(engine.doorAmount(state, door, 0), 1);
+  assert.equal(engine.doorAmount(state, door, 1), 0);
+  assert.ok(engine.takeEffects(state).some(event => event.kind === 'doorClose'));
+
+  assert.ok(engine.setDoorHold(state, door, true));
+  tick();
+  assert.equal(engine.doorAmount(state, door, 1), 0);
+  prepare(far, origin);
+  tick(); tick(); tick();
+  state = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  tick();
+  assert.equal(tile().doorHold, true);
+  assert.equal(tile().doorOpen, true);
+  assert.ok(engine.setDoorHold(state, door, false));
+  tick();
+  assert.equal(engine.doorAmount(state, door, 1), 0);
+});
+
+test('closed doors stop wolves and open exterior doors leak heat without removing shelter', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta);
+  const plan = roomLayout();
+  const bed = plan.find(cell => cell.type === 'bed').pos;
+  const stove = plan.find(cell => cell.type === 'floor').pos + 1;
+  const door = plan.find(cell => cell.type === 'door').pos;
+  for (const { pos, type } of plan) s.tiles[pos].type = pos === stove ? 'stove' : type === 'floor' ? 'grass' : type;
+  for (const [i, person] of s.colonists.entries()) {
+    person.pos = person.from = i ? C.home + 6 + i : bed;
+    person.drafted = true;
+  }
+  Object.assign(s.colonists[0], { hp: 90, task: { job: 'rest', pos: bed, path: [] } });
+  s.animals = [];
+  s.tick = 37;
+  s.weather = 'cold';
+  s.pause = false;
+  const open = JSON.parse(JSON.stringify(s));
+  open.tiles[door].doorOpen = true;
+  assert.ok(C.setDoorHold(open, door, true));
+  for (const state of [s, open]) assert.ok(C.advance(state, meta));
+  assert.equal(C.shelters(s), C.shelters(open));
+  assert.ok(s.colonists[0].hp > open.colonists[0].hp);
+
+  for (const state of [s, open]) {
+    const person = state.colonists[0];
+    person.pos = person.from = door - C.W;
+    state.tick = 39;
+    const wolf = { id: 20, kind: 'wolf', pos: C.home, from: C.home, origin: C.home };
+    state.animals = [wolf];
+    assert.ok(C.advance(state, meta));
+    assert.equal(wolf.pos === door, state === open);
+  }
+});
+
 test('an accessible dining table gives a mood bonus only inside an enclosed room', () => {
   const meta = C.emptyMeta(), s = C.create(711, meta);
   const plan = roomLayout();

@@ -208,6 +208,34 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   assert.equal(await page.locator('#sheet').isVisible(), false);
 });
 
+test('a phone player can hold a door open, reload and restore automatic closing', async t => {
+  const state = C.create(711), door = C.home - C.W;
+  state.tiles[door].type = 'door';
+  state.animals = [];
+  for (const person of state.colonists) person.drafted = true;
+  const person = state.colonists[0];
+  person.pos = person.from = C.home;
+  assert.ok(C.orderMove(state, person.id, door - C.W));
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  const hold = page.getByRole('button', { name: /^Держать открытой/ });
+  const selectDoor = () => page.touchscreen.tap(195, 386);
+
+  await selectDoor();
+  await page.getByText('Закрыта · открывается при проходе').waitFor();
+  await hold.tap();
+  assert.equal(await hold.getAttribute('aria-pressed'), 'true');
+  await page.getByText('Закрыта · останется открытой после прохода').waitFor();
+  await page.reload();
+  await selectDoor();
+  assert.equal(await hold.getAttribute('aria-pressed'), 'true');
+  await tap(page, 'Запустить время');
+  await page.getByText('Открыта · удерживается').waitFor();
+  await hold.tap();
+  assert.equal(await hold.getAttribute('aria-pressed'), 'false');
+  await page.getByText('Закрыта · открывается при проходе').waitFor();
+  assert.equal((await snapshot(page)).state.tiles[door].doorHold, undefined);
+});
+
 test('full-screen map keeps the roster, objective and hidden HUD accessible', async t => {
   const page = await mobile(t);
   const canvas = page.locator('#world');
@@ -1556,7 +1584,7 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
     for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
       state.tiles[pos(x, y)] = { type: 'grass', biome: 'pinewood', variant: 0 };
     }
-    const paint = () => ColonyArt.render(canvas, state, view, 0, 1, null, null, null);
+    const paint = (blend = 1) => ColonyArt.render(canvas, state, view, 0, blend, null, null, null);
     const sample = (x, y) => [...canvas.getContext('2d').getImageData(x * scale, y * scale, 1, 1).data].slice(0, 3);
     paint();
     const emptySide = sample(T * 1.5 + 9, T * 1.5);
@@ -1568,7 +1596,7 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
     state.tiles[pos(1, 5)].order = 'wall';
     ColonyArt.invalidateTerrain();
     paint();
-    return {
+    const result = {
       emptySide, wallSide: sample(T * 1.5 + 9, T * 1.5),
       seam: [-3, -1, 0, 1, 3].map(offset => sample(T + offset, T / 2)),
       junction: sample(T * 1.5, T),
@@ -1576,6 +1604,15 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
       stoneJoin: sample(T * 3 + 2, T / 2),
       planJoin: sample(T * 1.5, T * 5 + 1)
     };
+    const doorSample = () => sample(T * 1.5, T * 2.5 + 3.5);
+    const door = state.tiles[pos(1, 2)];
+    result.closed = doorSample();
+    Object.assign(door, { doorOpen: true, doorChangedAt: state.tick });
+    paint(0);
+    result.startOpening = doorSample();
+    paint();
+    result.opened = doorSample();
+    return result;
   });
   const matches = (pixel, color) => pixel.every((value, channel) => Math.abs(value - color[channel]) <= 2);
   assert.deepEqual(pixels.wallSide, pixels.emptySide);
@@ -1584,6 +1621,8 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
   assert.ok(matches(pixels.doorJoin, [152, 113, 79]), JSON.stringify(pixels.doorJoin));
   assert.ok(matches(pixels.stoneJoin, [135, 135, 127]), JSON.stringify(pixels.stoneJoin));
   assert.ok(matches(pixels.planJoin, [178, 229, 205]), JSON.stringify(pixels.planJoin));
+  assert.deepEqual(pixels.startOpening, pixels.closed);
+  assert.notDeepEqual(pixels.opened, pixels.closed);
 });
 
 test('walk and work sprites mirror to the left in both graphics modes', async t => {
