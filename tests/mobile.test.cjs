@@ -125,6 +125,36 @@ test('an incoming raid can be inspected on iPhone without stopping the countdown
   assert.equal(await sheet.isVisible(), false);
 });
 
+test('a phone player places defense posts through the threat alert and can recall the group', async t => {
+  const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
+  state.threats.next = 1;
+  state.incidents.next = 1000;
+  state.speed = 3;
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await tap(page, 'Запустить время');
+  const alert = page.locator('#threat-alert');
+  await alert.waitFor();
+  await tap(page, 'Пауза');
+  await alert.tap();
+  await tap(page, 'Выставить защиту');
+  await page.getByText('Выберите точку обороны на карте').waitFor();
+  await page.touchscreen.tap(195, 422);
+  await page.getByText('Защитники идут на позиции · 3').waitFor();
+
+  const saved = (await snapshot(page)).state;
+  const posts = C.guardStatus(saved).posts;
+  assert.equal(posts.length, 3);
+  assert.equal(new Set(posts.map(({ pos }) => pos)).size, 3);
+  await page.reload();
+  await alert.tap();
+  await page.getByRole('button', { name: 'Перенести позиции' }).waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText('На позициях 3 из 3').waitFor();
+  await tap(page, 'Отозвать защитников');
+  await page.getByRole('button', { name: 'Выставить защиту' }).waitFor();
+  assert.equal(C.guardStatus((await snapshot(page)).state), null);
+});
+
 test('a fresh install generates and saves its own map before the first move', async t => {
   const first = await mobile(t, null), second = await mobile(t, null);
   const packed = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);

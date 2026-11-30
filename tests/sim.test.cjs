@@ -44,6 +44,58 @@ function threatFixture(seed, mapVersion = 1) {
   return state;
 }
 
+test('guard orders assign different reachable posts and preserve manual orders and carried supplies', () => {
+  const state = threatFixture(711, 3), meta = C.emptyMeta();
+  assert.ok(Sim.advance(state, meta));
+  const center = Sim.campPosition(state), { W, distance } = Sim.forMap(state.mapVersion);
+  const [manual, carrier, defender] = state.colonists;
+  assert.ok(Sim.setDraft(state, manual.id, true));
+  manual.pos = manual.from = center;
+  carrier.carry = { key: 'wood', amount: 4 };
+  const door = center + W * 2;
+  state.tiles[door].type = 'door';
+  assert.equal(Sim.orderGuard(state, door), 0);
+  assert.ok(carrier.carry);
+  assert.equal(Sim.orderGuard(state, center), 2);
+  const initial = Sim.guardStatus(state);
+  assert.equal(new Set(initial.posts.map(({ pos }) => pos)).size, 2);
+  assert.ok(initial.posts.every(({ pos }) => distance(center, pos) <= 2));
+  assert.ok(initial.posts.every(({ pos }) => pos !== manual.pos && pos !== door));
+  assert.equal(manual.task, null);
+  assert.ok(manual.drafted);
+  assert.equal(carrier.carry, undefined);
+  assert.ok(state.piles.some(pile => pile.key === 'wood' && pile.amount === 4 && pile.pos === carrier.pos));
+  assert.equal(defender.task.job, 'guard');
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  Sim.expandSave(restored);
+  assert.deepEqual(Sim.guardStatus(restored), initial);
+  for (let i = 0; i < 8; i++) assert.ok(Sim.advance(restored, meta));
+  assert.ok(Sim.guardStatus(restored).posts.every(post => post.ready));
+  assert.equal(Sim.releaseGuard(restored), 2);
+  assert.equal(Sim.guardStatus(restored), null);
+  assert.ok(restored.colonists[0].drafted);
+});
+
+test('guard posts hold through a real attack and the order clears when the threat passes', () => {
+  const state = threatFixture(42), meta = C.emptyMeta();
+  state.stock.food = 100;
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.orderGuard(state, C.campPosition(state)), 3);
+  assert.equal(C.threatStatus(state).kind, 'pack');
+  let held = false, fought = false;
+  for (let tick = 0; tick < 120 && C.threatStatus(state); tick++) {
+    assert.ok(C.advance(state, meta));
+    held ||= C.threatStatus(state)?.phase === 'attack' && C.guardStatus(state)?.posts.every(post => post.ready);
+    fought ||= C.takeEffects(state).some(effect => effect.kind === 'meleeHit');
+  }
+  assert.ok(held && fought);
+  assert.equal(C.threatStatus(state), null);
+  assert.equal(state.guardPoint, undefined);
+  assert.ok(state.colonists.every(c => c.task?.job !== 'guard' && !c.drafted));
+  assert.equal(C.orderGuard(state, C.campPosition(state)), 0);
+});
+
 test('major threats have an opening grace period and an independent seeded schedule', () => {
   const dates = new Set(), kinds = new Set();
   for (const seed of [1, 2, 3, 4, 5, 42, 711, 712]) {
