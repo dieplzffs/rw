@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 const { resolve } = require('node:path');
-const { chromium, devices } = require('playwright');
+const { chromium, webkit, devices } = require('playwright');
 const preview = require('../preview.cjs');
 const Sim = require('../Colony/Web/sim.js');
 const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
@@ -23,9 +23,9 @@ after(async () => {
   server.close();
 });
 
-async function mobile(t, saved = fixture, desktop = false) {
+async function mobile(t, saved = fixture, desktop = false, engine = browser) {
   const { defaultBrowserType, ...device } = devices['iPhone 13'];
-  const context = await browser.newContext(desktop ? { viewport: { width: 1100, height: 780 } } :
+  const context = await engine.newContext(desktop ? { viewport: { width: 1100, height: 780 } } :
     { ...device, viewport: { width: 390, height: 844 } });
   t.after(() => context.close());
   if (saved) {
@@ -63,7 +63,7 @@ test('build previews, blueprints and selection outlines cover every cell of rota
     const view = { width: 280, height: 280, scale: 1, ratio: 1,
       x: 140 - (anchor % engine.W + .5) * T, y: 140 - (Math.floor(anchor / engine.W) + .5) * T };
     const expected = { sleepSpot: [1, 2], bed: [1, 2], hospitalBed: [1, 2], table: [1, 2], shelf: [2, 1],
-      kitchen: [2, 1], butcherTable: [3, 1], stonecutter: [3, 1], smelter: [3, 1] };
+      kitchen: [2, 1], butcherTable: [3, 1], stonecutter: [3, 1], smelter: [3, 1], gearBench: [3, 1] };
     const issues = [], strokes = [];
     const original = CanvasRenderingContext2D.prototype.strokeRect;
     CanvasRenderingContext2D.prototype.strokeRect = function (x, y, width, height) {
@@ -314,6 +314,43 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   assert.ok(saved.state.tiles.some(t => t.order === 'bed' || t.type === 'bed'));
   assert.ok(saved.state.tick > 0);
   assert.equal(await page.getByRole('button', { name: 'Запустить время' }).count(), 1);
+});
+
+test('a phone player can build a gear bench, equip a settler and leave the shield on the ground', { timeout: 30000 }, async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const recipient = state.colonists[0];
+  Object.assign(state.stock, { wood: 45, stone: 10, food: 75 });
+  state.animals = [];
+  state.speed = 7;
+  state.threats.next = state.incidents.next = 10000;
+  for (let y = -4; y <= 2; y++) for (let x = -4; x <= 4; x++) {
+    state.tiles[C.home + y * C.W + x] = { type: 'grass', variant: 0 };
+  }
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Хозяйство');
+  await tap(page, /^Верстак снаряжения$/);
+  await page.touchscreen.tap(195, 350);
+  await page.getByText('Верстак снаряжения в очереди на постройку').waitFor();
+
+  await page.locator('.person').first().tap();
+  await tap(page, /^Снаряжение Нет надетого снаряжения$/);
+  const shield = page.getByRole('button', { name: /^Круглый щит/ });
+  assert.ok((await shield.boundingBox()).height >= 44);
+  await shield.tap();
+  await page.getByText('Круглый щит · Нужен верстак снаряжения', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.colonists[0].gearOrder, 'buckler');
+  await tap(page, 'Запустить время');
+  await page.getByText('Надето · Круглый щит', { exact: true }).waitFor({ timeout: 13000 });
+  await tap(page, 'Пауза');
+  await page.reload();
+  await page.locator('.person').first().tap();
+  await tap(page, /^Снаряжение Круглый щит$/);
+  await tap(page, /^Снять снаряжение/);
+  const saved = (await snapshot(page)).state;
+  const wearer = saved.colonists.find(person => person.id === recipient.id);
+  assert.equal(wearer.gear, undefined);
+  assert.equal(saved.piles.find(pile => pile.key === 'gear-buckler').amount, 1);
 });
 
 test('touch drag and pinch move the map without opening a tile sheet', async t => {
@@ -1915,6 +1952,46 @@ test('paths and shorelines stay connected across high-density terrain chunks', a
   assert.ok(colors.verge[0] < colors.verge[1], JSON.stringify(colors.verge));
   assert.ok(colors.bank[0] > colors.water[0][0] + 36, JSON.stringify(colors.bank));
   assert.ok(colors.water[0].every((channel, i) => Math.abs(channel - colors.water[1][i]) < 10), JSON.stringify(colors.water));
+});
+
+test('terrain chunks cover every pixel at shared edges and corners at fractional zoom', async t => {
+  const safari = await webkit.launch();
+  t.after(() => safari.close());
+  const page = await mobile(t, null, false, safari);
+  const seams = await page.evaluate(() => {
+    const state = structuredClone(Colony.create(711, Colony.emptyMeta(), { mapVersion: 3 }));
+    const A = ColonyArt, engine = Colony.forMap(3), { W } = engine;
+    state.weather = 'clear';
+    state.colonists = state.animals = state.piles = state.stacks = [];
+    for (let y = 59; y <= 69; y++) for (let x = 59; x <= 69; x++) {
+      const outer = x === 59 || x === 69 || y === 59 || y === 69;
+      state.tiles[y * W + x] = { type: outer ? 'wall' : 'grass', biome: 'meadow', variant: 0 };
+    }
+    if (!engine.indoorTiles(state)[64 * W + 64]) throw new Error('Test room is not enclosed');
+    const canvas = document.createElement('canvas'), width = 151, height = 143, edge = 64 * A.T;
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const failures = [];
+    for (const [ratio, scale, panX, panY] of [[1, 1.173, 0, 0], [1.25, .917, 3, -8], [3, 1.329, -11, 5], [2, .781, 6, -7]]) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      const view = { width, height, ratio, scale, x: width / 2 + panX - edge * scale, y: height / 2 + panY - edge * scale };
+      for (let frame = 0; frame < 5; frame++) A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true);
+      const x = Math.round((Math.round(view.x) + edge * scale) * canvas.width / width);
+      const y = Math.round((Math.round(view.y) + edge * scale) * canvas.height / height);
+      const area = g.getImageData(x - 20, y - 20, 40, 40).data;
+      let offColor = 0;
+      const samples = [];
+      for (let i = 0; i < area.length; i += 4) {
+        if (area[i] !== 136 || area[i + 1] !== 114 || area[i + 2] !== 82) {
+          offColor++;
+          if (samples.length < 8) samples.push([i / 4 % 40, Math.floor(i / 160), ...area.slice(i, i + 3)]);
+        }
+      }
+      if (offColor) failures.push({ ratio, scale, offColor, samples });
+    }
+    return failures;
+  });
+  assert.deepEqual(seams, []);
 });
 
 test('wall runs render flush with corners, doors, mixed materials and queued sections', async t => {

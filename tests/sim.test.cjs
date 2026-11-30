@@ -1556,6 +1556,119 @@ test('workstation footprints reserve, save and dismantle all three cells as one 
   assert.equal(state.stock.wood, wood - 3);
 });
 
+test('gear orders craft physical items, survive a reload and reuse gear after a swap', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [recipient, builder, helper] = state.colonists;
+  const bench = C.home - 3 * C.W - 1;
+  for (let row = -4; row <= 1; row++) for (let col = -4; col <= 4; col++) {
+    state.tiles[C.home + row * C.W + col] = { type: 'grass', variant: 0 };
+  }
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  const count = (s, key) => [...s.piles, ...s.stacks, ...s.colonists.map(person => person.carry)]
+    .filter(item => item?.key === key).reduce((total, item) => total + item.amount, 0);
+  const { wood, stone } = Object.assign(state.stock, { wood: 80, stone: 12, ironOre: 2, food: 85 });
+  assert.equal(C.gearBenchPlanned(state), false);
+  assert.ok(C.setEquipmentOrder(state, recipient.id, 'buckler'));
+  assert.equal(C.gearStatus(state, recipient), 'bench');
+  assert.ok(C.setOrder(state, bench, 'gearBench'));
+  assert.ok(C.gearBenchPlanned(state));
+  assert.ok(C.setDraft(state, recipient.id, true));
+  assert.ok(C.setWorkPriority(state, builder.id, 'craft', 1));
+  assert.ok(C.setWorkPriority(state, helper.id, 'craft', 1));
+  state.pause = false;
+  until(state, meta, s => count(s, 'gear-buckler') === 1);
+  assert.deepEqual(C.buildingCells(state, bench), [bench, bench + 1, bench + 2]);
+  assert.equal(C.stackLimit('gear-buckler'), 1);
+  assert.equal(state.stock.wood, wood - C.builds.gearBench.cost - C.equipment.buckler.cost.wood);
+  assert.equal(state.stock.stone, stone - C.equipment.buckler.cost.stone);
+  assert.equal(recipient.gear, undefined);
+  assert.equal(C.gearStatus(state, recipient), 'ready');
+
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  Sim.expandSave(saved);
+  const [fighter, worker] = saved.colonists;
+  assert.equal(fighter.gearOrder, 'buckler');
+  assert.ok(C.setDraft(saved, fighter.id, false));
+  until(saved, meta, () => fighter.gear === 'buckler');
+  assert.equal(count(saved, 'gear-buckler'), 0);
+
+  const furnace = C.home - C.W - 3;
+  assert.ok(C.setOrder(saved, furnace, 'smelter'));
+  assert.ok(C.setEquipmentOrder(saved, fighter.id, 'pike'));
+  until(saved, meta, () => fighter.gear === 'pike');
+  assert.equal(saved.stock.ironOre, 0);
+  assert.equal(saved.stock.iron, 0);
+  assert.equal(count(saved, 'gear-buckler'), 1);
+  assert.equal(count(saved, 'gear-pike'), 0);
+  assert.ok(C.setEquipmentOrder(saved, worker.id, 'buckler'));
+  const materials = [saved.stock.wood, saved.stock.stone];
+  until(saved, meta, () => worker.gear === 'buckler');
+  assert.deepEqual([saved.stock.wood, saved.stock.stone], materials);
+  assert.ok(C.unequip(saved, fighter.id));
+  assert.equal(count(saved, 'gear-pike'), 1);
+  assert.equal(fighter.gear, undefined);
+});
+
+test('canceling an in-progress equipment request saves its materials', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, ...others] = state.colonists;
+  for (const c of others) c.dead = true;
+  const bench = C.home - C.W;
+  state.tiles[bench] = { type: 'gearBench', variant: 0 };
+  worker.pos = worker.from = C.home;
+  C.setWorkPriority(state, worker.id, 'craft', 1);
+  assert.ok(C.setEquipmentOrder(state, worker.id, 'buckler'));
+  Object.assign(state.stock, { wood: 25, stone: 4, food: 100 });
+  state.piles = [];
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  until(state, meta, () => worker.task?.job === 'makeGear' && worker.task.work > 0);
+  assert.ok(C.setEquipmentOrder(state, worker.id, null));
+  for (let step = 0; step < 11; step++) assert.ok(C.advance(state, meta));
+  assert.equal(state.stock.wood, 25);
+  assert.equal(state.stock.stone, 4);
+  assert.ok(!state.piles.some(pile => pile.key === 'gear-buckler'));
+});
+
+test('pikes reach two straight cells along clear ground and bucklers recharge between hits', () => {
+  const meta = C.emptyMeta();
+  function duel(gear, distance, middle = 'grass') {
+    const state = C.create(711, meta);
+    const [fighter, ...others] = state.colonists;
+    for (const c of others) c.dead = true;
+    fighter.pos = fighter.from = C.home;
+    fighter.gear = gear;
+    assert.ok(C.setDraft(state, fighter.id, true));
+    const pos = C.home + distance;
+    const wolf = { id: 42, kind: 'wolf', pos, from: pos, origin: distance === 1 ? pos : pos + 14,
+      hp: 60, behavior: 'roaming', victim: fighter.id };
+    state.animals = [wolf];
+    state.tiles[C.home].type = state.tiles[pos].type = 'grass';
+    if (distance !== 1) state.tiles[C.home + 1] = { type: middle, variant: 0 };
+    state.threats.next = state.incidents.next = 10000;
+    state.pause = false;
+    return { state, fighter, wolf };
+  }
+  for (const [gear, middle, expected] of [['pike', 'grass', 56], ['pike', 'wall', 60], ['pike', 'door', 60], [undefined, 'grass', 60]]) {
+    const { state, wolf } = duel(gear, 2, middle);
+    for (let step = 0; step < 2; step++) assert.ok(C.advance(state, meta));
+    assert.equal(wolf.hp, expected, `${gear} across ${middle}`);
+    assert.equal(C.takeEffects(state).some(event => event.label === 'Выпад пикой · −4'), expected < 60);
+  }
+  const { state, wolf, fighter } = duel('buckler', 1);
+  for (const [before, shield] of [[0, true], [3, false], [8, true]]) {
+    state.tick = before;
+    wolf.biteAt = before + 1;
+    assert.ok(C.advance(state, meta));
+    const impact = C.takeEffects(state).find(event => event.kind === 'counter');
+    assert.equal(impact.shield, shield);
+    assert.equal(impact.label, (shield ? 'Щит · ' : '') + '−' + (shield ? Math.ceil(C.species.wolf.damage / 2) : C.species.wolf.damage));
+  }
+  assert.equal(fighter.shieldReadyAt, 17);
+});
+
 test('landmarks can be restored into an old save without changing terrain or RNG', () => {
   for (let seed = 1; seed <= 20; seed++) {
     const s = C.create(seed);
