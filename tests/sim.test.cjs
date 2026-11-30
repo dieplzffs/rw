@@ -36,6 +36,133 @@ function queueRoomParts(s, plan) {
   for (const {pos, type} of plan) if (type && type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
 }
 
+function threatFixture(seed, mapVersion = 1) {
+  const state = Sim.create(seed, C.emptyMeta(), { mapVersion });
+  state.threats.next = 1;
+  state.incidents.next = 1000;
+  state.pause = false;
+  return state;
+}
+
+test('major threats have an opening grace period and an independent seeded schedule', () => {
+  const dates = new Set(), kinds = new Set();
+  for (const seed of [1, 2, 3, 4, 5, 42, 711, 712]) {
+    const state = C.create(seed);
+    const due = state.threats.next;
+    dates.add(due);
+    assert.ok(due >= C.DAY * 3 && due <= C.DAY * 4);
+    state.tick = due - 1;
+    state.incidents.next = due + 100;
+    state.pause = false;
+    assert.ok(C.advance(state, C.emptyMeta()));
+    const warning = C.threatStatus(state);
+    assert.equal(warning.phase, 'warning');
+    assert.equal(warning.count, warning.remaining);
+    assert.equal(state.event, null);
+    assert.equal(state.pause, false);
+    kinds.add(warning.kind);
+  }
+  assert.ok(dates.size >= 5);
+  assert.deepEqual([...kinds].sort(), ['frenzy', 'pack', 'raid']);
+});
+
+test('a raid warning and its actors survive a compact frontier save', () => {
+  const state = threatFixture(711, 3), meta = C.emptyMeta();
+  assert.ok(Sim.advance(state, meta));
+  const before = Sim.threatStatus(state);
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  Sim.expandSave(restored);
+  assert.equal(before.kind, 'raid');
+  const actors = state.animals.filter(animal => animal.threat);
+  assert.equal(new Set(actors.map(actor => actor.name)).size, actors.length);
+  assert.ok(actors.every(actor => actor.appearance && !Sim.orderAnimal(state, actor.id, 'hunt')));
+  assert.deepEqual(Sim.threatStatus(restored), before);
+  for (let i = 0; i <= before.time; i++) {
+    assert.ok(Sim.advance(state, meta));
+    assert.ok(Sim.advance(restored, C.emptyMeta()));
+  }
+  assert.equal(Sim.threatStatus(restored).phase, 'attack');
+  assert.deepEqual(Sim.threatStatus(restored), Sim.threatStatus(state));
+  assert.deepEqual(restored.animals, state.animals);
+});
+
+test('raiders steal from a real stack, retreat with the amount and leave no huntable carcasses', () => {
+  const state = threatFixture(3), meta = C.emptyMeta();
+  for (const [i, person] of state.colonists.entries()) {
+    person.drafted = true;
+    person.pos = person.from = C.home + C.W * (i + 5);
+    state.tiles[person.pos].type = 'grass';
+  }
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.threatStatus(state).kind, 'raid');
+  const raider = state.animals.find(actor => actor.kind === 'raider');
+  const pos = raider.pos = raider.from = C.home;
+  state.stock.food = 10;
+  state.stacks = [{ pos, key: 'berries', amount: 10 }];
+  state.tick = state.threats.active.until - 1;
+  assert.ok(C.advance(state, meta));
+  const retreat = C.threatStatus(state);
+  assert.equal(retreat.phase, 'retreat');
+  assert.equal(retreat.stolen, 4);
+  assert.equal(C.stackAt(state, pos).amount, 6);
+  assert.equal(state.stock.food, 6);
+  for (let i = 0; i < 37 && C.threatStatus(state); i++) assert.ok(C.advance(state, meta));
+  assert.equal(C.threatStatus(state), null);
+  assert.ok(state.threats.next >= state.tick + C.DAY * 2);
+  assert.ok(state.log.some(entry => entry.text.includes('припасы (4)')));
+  assert.equal(state.animals.some(actor => actor.kind === 'raider'), false);
+  assert.equal(state.piles.some(pile => pile.key === 'carcass-raider'), false);
+});
+
+test('a roaming pack reaches defenders, inflicts injuries and leaves animal carcasses when repelled', () => {
+  const state = threatFixture(42), meta = C.emptyMeta();
+  state.stock.food = 100;
+  let windup = false, hit = false;
+  for (let i = 0; i < 110; i++) {
+    assert.ok(C.advance(state, meta));
+    const actors = state.animals.filter(animal => animal.threat);
+    const effects = C.takeEffects(state);
+    windup ||= effects.some(effect => effect.kind === 'windup' && actors.some(actor => actor.id === effect.actor));
+    hit ||= effects.some(effect => effect.kind === 'counter');
+    if (!C.threatStatus(state)) break;
+  }
+  assert.equal(state.threats.last, 'pack');
+  assert.equal(C.threatStatus(state), null);
+  assert.ok(windup && hit);
+  assert.ok(state.piles.some(pile => ['carcass-boar', 'carcass-wolf'].includes(pile.key)) ||
+    state.stacks.some(stack => ['carcass-boar', 'carcass-wolf'].includes(stack.key)));
+  assert.ok(state.colonists.some(person => person.skills.combat.xp > 0));
+});
+
+test('a frenzied local boar cannot enter a closed room and calms down as the same animal', () => {
+  const state = threatFixture(2), meta = C.emptyMeta();
+  const boar = state.animals.find(animal => animal.kind === 'boar');
+  const plan = roomLayout();
+  const door = plan.find(cell => cell.type === 'door').pos;
+  const outside = door + C.W;
+  for (const { pos, type } of plan) state.tiles[pos].type = type === 'floor' ? 'grass' : type;
+  state.animals = [boar];
+  boar.pos = boar.from = boar.origin = outside;
+  for (const person of state.colonists) {
+    person.drafted = true;
+    person.pos = person.from = door - C.W;
+  }
+  assert.ok(C.orderAnimal(state, boar.id, 'hunt'));
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.threatStatus(state).kind, 'frenzy');
+  assert.equal(boar.order, undefined);
+  while (C.threatStatus(state)) {
+    assert.ok(state.tick < 60);
+    assert.ok(C.advance(state, meta));
+    assert.equal(boar.pos, outside);
+    assert.equal(state.colonists.some(person => person.ailment === 'bruise'), false);
+  }
+  assert.ok(C.activeAnimals(state).includes(boar));
+  assert.equal(boar.threat, undefined);
+  assert.ok(C.orderAnimal(state, boar.id, 'hunt'));
+  assert.ok(state.log.some(entry => entry.text.includes('успокоился')));
+});
+
 test('procedural maps move the camp, river and points of interest while keeping both banks reachable', () => {
   const starts = new Set(), biomes = new Set(), rivers = new Set(), sites = new Set();
   for (const seed of [0, 1, 28, 42, 711, 712, 716055, 0xffffffff]) {

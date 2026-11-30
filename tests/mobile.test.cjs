@@ -48,6 +48,44 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('an incoming raid can be inspected on iPhone without stopping the countdown', async t => {
+  const state = C.create(711);
+  state.threats.next = 1;
+  state.incidents.next = 1000;
+  state.speed = 3;
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  const alert = page.locator('#threat-alert');
+  assert.equal(await alert.isVisible(), false);
+  await tap(page, 'Запустить время');
+  await alert.getByText('Налётчики').waitFor();
+  await alert.tap();
+  const sheet = page.locator('#sheet');
+  await sheet.getByText(/^Атака через.*Противников/).waitFor();
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await sheet.getByText(/^Атака · Противников/).waitFor();
+  assert.equal(await alert.getAttribute('data-phase'), 'attack');
+  assert.equal((await snapshot(page)).state.pause, false);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      const pos = Colony.threatStatus(state)?.pos;
+      if (pos !== undefined) window.hostilePoint = {
+        x: view.x + (pos % Colony.W + .5) * ColonyArt.T * view.scale,
+        y: view.y + (Math.floor(pos / Colony.W) + .5) * ColonyArt.T * view.scale
+      };
+      render(canvas, state, view, ...args);
+    };
+  });
+  await tap(page, 'Показать на карте');
+  assert.equal(await sheet.isVisible(), false);
+  await page.waitForFunction(() => Math.abs(window.hostilePoint?.x - innerWidth / 2) < 70 &&
+    Math.abs(window.hostilePoint?.y - innerHeight / 2) < 70);
+  await page.reload();
+  await alert.getByText('Налётчики').waitFor();
+  assert.equal(await alert.getAttribute('data-phase'), 'attack');
+  assert.equal(await sheet.isVisible(), false);
+});
+
 test('a fresh install generates and saves its own map before the first move', async t => {
   const first = await mobile(t, null), second = await mobile(t, null);
   const packed = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);
