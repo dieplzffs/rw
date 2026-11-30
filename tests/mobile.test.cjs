@@ -1129,15 +1129,70 @@ test('construction categories show separate room parts and hide ready-made build
   const page = await mobile(t);
   await tap(page, 'Стройка');
   const tools = page.locator('#build-tools');
-  assert.deepEqual((await tools.getByRole('button').all()).length, 8);
+  assert.deepEqual((await tools.getByRole('button').all()).length, 10);
   const names = [];
   for (const group of ['Конструкции', 'Мебель', 'Хозяйство', 'Зоны', 'Приказы']) {
     await tap(page, group);
     names.push(...await tools.getByRole('button').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label'))));
   }
   for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Кровать', 'Спальное место', 'Складская полка',
-    'Больничная кровать', 'Кухонный стол', 'Складская зона', 'Посевная зона']) assert.ok(names.includes(name), name);
+    'Больничная кровать', 'Кухонный стол', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
+    'Метка загона']) assert.ok(names.includes(name), name);
   assert.equal(names.some(name => /Хижина|Амбар|Лазарет|4×4/.test(name)), false);
+});
+
+test('touch builds a fenced pen and an animal handler leads a goat through the gate', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const goat = state.animals.find(animal => animal.kind === 'goat');
+  goat.pos = goat.from = goat.origin = C.home + C.W;
+  state.animals = [goat];
+  state.stock.wood = 40;
+  state.speed = 3;
+  const page = await mobile(t, { state, meta });
+  const client = await page.context().newCDPSession(page);
+  const livestock = () => page.keyboard.press('F4');
+  await livestock();
+  await tap(page, 'Разметить ограду');
+  assert.equal(await page.getByRole('button', { name: 'Контур ограды' }).getAttribute('aria-pressed'), 'true');
+  await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 159, y: 277 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 304, y: 386 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await tap(page, 'Готово');
+  await livestock();
+  await tap(page, 'Поставить калитку');
+  await page.touchscreen.tap(195, 386);
+  await tap(page, 'Готово');
+  await livestock();
+  await tap(page, 'Поставить метку загона');
+  await page.touchscreen.tap(231, 350);
+  const marker = C.home - 2 * C.W + 1;
+  let saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[C.home - C.W].order, 'fenceGate');
+  assert.equal(saved.tiles[marker].order, 'pen');
+  assert.equal(saved.tiles.filter(tile => C.blueprint(tile) === 'fence').length, 13);
+
+  await page.keyboard.press('F5');
+  await tap(page, /^Дикая коза/);
+  await tap(page, /^Приручить/);
+  await page.locator('#center').tap();
+  await page.evaluate(() => {
+    const g = document.querySelector('#world').getContext('2d'), stroke = g.stroke.bind(g);
+    g.stroke = (...args) => { if (g.strokeStyle === '#d3b786') window.sawLead = true; stroke(...args); };
+  });
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(pos => {
+    const { state } = JSON.parse(localStorage.getItem('amber-hollow-v1'));
+    return window.sawLead && state.animals.some(animal => animal.pen === pos);
+  }, marker, { timeout: 12000 });
+  await tap(page, 'Пауза');
+  saved = (await snapshot(page)).state;
+  assert.ok(C.penInfo(saved, marker).cells.has(saved.animals[0].pos));
+  assert.equal(C.penInfo(saved, marker).capacity, 1);
+  await page.reload();
+  await livestock();
+  await tap(page, /^Домашняя коза/);
+  await tap(page, 'Открыть загон');
+  await page.getByText('1 / 1 животных · 6 кл.', { exact: true }).waitFor();
 });
 
 test('a floor gesture fills a rectangular area', async t => {

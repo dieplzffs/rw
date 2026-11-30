@@ -1666,31 +1666,76 @@ test('batch mining supplies automatic smelting for iron and copper blueprints', 
   assert.equal(state.stock.copperOre, 2);
 });
 
-test('wildlife can be hunted after a reload and a tamed goat produces milk', () => {
+test('wildlife can be hunted after a reload and a goat led into an enclosure produces milk', () => {
   const meta = C.emptyMeta(), state = C.create(711);
   const rabbit = C.activeAnimals(state).find(animal => animal.kind === 'rabbit');
   const goat = C.activeAnimals(state).find(animal => animal.kind === 'goat');
-  const pen = C.home - C.W;
-  assert.equal(C.orderAnimal(state, goat.id, 'tame'), false);
+  const pen = C.home - 2 * C.W + 1, gate = C.home - C.W;
+  for (const { pos, type } of roomLayout([], 5)) state.tiles[pos].type = type === 'wall' ? 'fence' : 'grass';
   state.tiles[pen].type = 'pen';
-  goat.pos = goat.from = goat.origin = C.home - 2 * C.W + 1;
+  assert.equal(C.penInfo(state, pen).capacity, 0);
+  state.tiles[gate].type = 'fence';
+  assert.equal(C.penInfo(state, pen).access, false);
+  state.tiles[gate].type = 'fenceGate';
+  assert.equal(C.penInfo(state, pen).capacity, 1);
+  goat.pos = goat.from = goat.origin = C.home + C.W;
   rabbit.pos = rabbit.from = rabbit.origin = C.home + 1;
   assert.ok(C.orderAnimal(state, rabbit.id, 'hunt'));
   assert.ok(C.orderAnimal(state, goat.id, 'tame'));
   const resumed = JSON.parse(JSON.stringify(state));
   resumed.pause = false;
   const hunted = resumed.animals[rabbit.id], tamed = resumed.animals[goat.id];
+  until(resumed, meta, () => resumed.colonists.some(person => person.task?.job === 'lead' && person.task.leading));
+  assert.ok(C.domesticated(tamed));
+  assert.equal(tamed.pen, undefined);
+  assert.ok(!C.penInfo(resumed, pen).cells.has(tamed.pos));
   until(resumed, meta, () => hunted.returnAt && tamed.pen === pen);
   assert.equal(C.activeAnimals(resumed).includes(hunted), false);
   assert.ok(resumed.log.some(entry => entry.text.includes('заканчивает охоту')));
   const milkAt = tamed.milkAt;
   until(resumed, meta, () => tamed.milkAt > milkAt);
-  assert.ok(C.setOrder(resumed, pen, 'dismantle'));
+  assert.ok(C.penInfo(resumed, pen).cells.has(tamed.pos));
+  assert.ok(C.setOrder(resumed, gate, 'dismantle'));
   until(resumed, meta, () => tamed.pen === undefined);
+  assert.ok(C.domesticated(tamed));
   until(resumed, meta, () => {
     if (resumed.event === 'traveler') assert.ok(C.chooseEvent(resumed, 1));
     return C.activeAnimals(resumed).includes(hunted);
   });
+});
+
+test('two markers in one enclosure share capacity and a gate held open releases livestock', () => {
+  const engine = Sim.forMap(3), meta = engine.emptyMeta();
+  const state = engine.create(711, meta, { scenario: 'pioneers' }), W = engine.W;
+  const anchor = state.camp - W * 4 - 1;
+  const gate = anchor + W * 3 + 1, markers = [anchor + W + 1, anchor + W + 2];
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const pos = anchor + W * y + x;
+    state.tiles[pos].type = markers.includes(pos) ? 'pen' : pos === gate ? 'fenceGate' :
+      x === 0 || x === 3 || y === 0 || y === 3 ? 'fence' : 'grass';
+  }
+  const live = Sim.unpackState(Sim.packState(state));
+  const herd = engine.activeAnimals(live).filter(animal => animal.kind === 'goat').slice(0, 2);
+  const [penned, loose] = herd;
+  Object.assign(penned, { pen: markers[1], pos: markers[1], from: markers[1], milkAt: 40 });
+  Object.assign(loose, { domestic: true, pos: live.camp, from: live.camp });
+  live.animals = herd;
+  assert.equal(engine.penInfo(live, markers[0]).capacity, 1);
+  assert.deepEqual(engine.penInfo(live, markers[0]).animals, [penned]);
+  live.pause = false;
+  for (let tick = 0; tick < 8; tick++) assert.ok(engine.advance(live, meta));
+  assert.equal(loose.pen, undefined);
+  assert.ok(!live.colonists.some(person => person.task?.job === 'lead'));
+  assert.ok(engine.setDoorHold(live, gate, true));
+  for (const person of live.colonists) { person.drafted = true; person.task = null; }
+  live.colonists[0].pos = gate;
+  assert.ok(engine.advance(live, meta));
+  assert.equal(engine.penInfo(live, markers[0]).open, true);
+  assert.ok(engine.advance(live, meta));
+  assert.equal(penned.pen, undefined);
+  assert.ok(engine.domesticated(penned));
+  assert.ok(engine.setDoorHold(live, gate, false));
+  assert.equal(engine.penInfo(live, markers[1]).capacity, 1);
 });
 
 test('small game hunts stage a windup and impact before leaving exactly one carcass', () => {
