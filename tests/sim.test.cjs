@@ -147,6 +147,207 @@ test('recovery claims separate medical beds, heals without medicine and respects
   assert.equal(C.isRecovering(second), false);
 });
 
+test('a raid incapacitates a settler, blocks rescues in danger and leaves a body when help comes too late', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [patient, rescuer, other] = state.colonists;
+  const pos = camp + 1;
+  for (const cell of [camp, pos, camp - 1]) state.tiles[cell] = { type: 'grass', variant: 0 };
+  patient.pos = patient.from = camp;
+  patient.hp = 27;
+  patient.carry = { key: 'wood', amount: 2 };
+  rescuer.pos = rescuer.from = camp - 1;
+  assert.ok(C.setWorkPriority(state, rescuer.id, 'heal', 1));
+  assert.ok(C.setDraft(state, patient.id, true));
+  assert.ok(C.setDraft(state, other.id, true));
+  assert.ok(C.setWorkPriority(state, rescuer.id, 'combat', 0));
+  state.animals = [{ id: 1201, kind: 'raider', pos, from: pos, origin: pos, threat: true, behavior: 'charging',
+    readyAt: 100, victim: patient.id, biteAt: 1 }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'attack', until: 60, count: 1, pos, stolen: 0 };
+  state.incidents.next = 1000;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(patient.hp, 20);
+  assert.equal(patient.drafted, undefined);
+  assert.equal(patient.carry, undefined);
+  assert.ok(state.piles.some(pile => pile.key === 'wood' && pile.pos === camp && pile.amount === 2));
+  assert.deepEqual(C.casualtyStatus(state, patient), { worker: undefined, carrying: false, urgent: false, unsafe: true, remaining: 24 });
+  assert.equal(C.setDraft(state, patient.id, true), false);
+  assert.notEqual(rescuer.task?.job, 'rescue');
+  assert.ok(C.setDraft(state, rescuer.id, true));
+  state.animals = [];
+  while (state.tick < 25) assert.ok(C.advance(state, meta));
+  assert.ok(patient.dead);
+  assert.equal(C.casualtyStatus(state, patient), null);
+  assert.equal(C.bodyLocation(state, C.bodyKey(patient)).pos, camp);
+});
+
+test('a frontier patient is carried to a hospital, and the trip survives a compact save', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state);
+  const start = camp - 4 * W - 1, bed = start + W + 1, spot = camp + 1;
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 4; x++) {
+    const pos = start + y * W + x;
+    state.tiles[pos] = { variant: 0, type: pos === bed ? 'hospitalBed' :
+      y === 3 && x === 1 ? 'door' : y < 4 && (!x || !y || x === 3 || y === 3) ? 'wall' : 'grass' };
+  }
+  const [patient, rescuer, other] = state.colonists;
+  patient.pos = patient.from = spot;
+  patient.hp = 20;
+  patient.sick = 14;
+  patient.ailment = 'bruise';
+  patient.casualty = { deadline: 24 };
+  rescuer.pos = rescuer.from = camp;
+  rescuer.perks.push('firstAid', 'herbal');
+  assert.ok(engine.setWorkPriority(state, rescuer.id, 'heal', 1));
+  assert.ok(engine.setDraft(state, other.id, true));
+  state.animals = [];
+  state.incidents.next = state.threats.next = 1000;
+  state.pause = false;
+  assert.ok(engine.advance(state, meta));
+  assert.equal(engine.casualtyStatus(state, patient).worker, rescuer.name);
+  assert.ok(engine.advance(state, meta));
+  assert.equal(rescuer.task?.pos, bed);
+  assert.equal(engine.casualtyStatus(state, patient).remaining, null);
+  assert.equal(patient.sick, 1);
+  assert.ok(engine.advance(state, meta));
+  assert.notEqual(patient.from, patient.pos);
+  assert.equal(patient.pos, rescuer.pos);
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(restored);
+  const [savedPatient, savedRescuer] = restored.colonists;
+  assert.ok(engine.casualtyStatus(restored, savedPatient).carrying);
+  const meds = restored.stock.meds;
+  assert.ok(meds > 0);
+  for (let i = 0; i < 9 && savedPatient.casualty; i++) assert.ok(engine.advance(restored, meta));
+  assert.equal(savedPatient.casualty, undefined);
+  assert.equal(savedPatient.pos, bed);
+  assert.equal(savedPatient.task.job, 'convalesce');
+  assert.ok(savedPatient.hp >= 60);
+  assert.ok(savedRescuer.skills.heal.xp >= 4);
+  assert.equal(restored.stock.meds, meds - 1);
+
+  const interrupted = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(interrupted);
+  const [waiting, interruptedRescuer, backup] = interrupted.colonists;
+  const handoff = waiting.pos;
+  assert.ok(engine.setDraft(interrupted, interruptedRescuer.id, true));
+  assert.equal(engine.casualtyStatus(interrupted, waiting).carrying, false);
+  assert.equal(engine.casualtyStatus(interrupted, waiting).remaining, null);
+  assert.equal(waiting.pos, handoff);
+  assert.ok(engine.setDraft(interrupted, backup.id, false));
+  engine.setWorkPriority(interrupted, backup.id, 'heal', 1);
+  for (let i = 0; i < 18 && waiting.casualty; i++) assert.ok(engine.advance(interrupted, meta));
+  assert.equal(waiting.casualty, undefined);
+  assert.equal(waiting.pos, bed);
+  assert.equal(interrupted.stock.meds, meds - 1);
+  assert.ok(backup.skills.heal.xp >= 4);
+});
+
+test('rescuers follow patient priority, and field aid works without a hospital or medicine', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [near, urgent, rescuer] = state.colonists;
+  for (let x = 0; x < 5; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  rescuer.pos = rescuer.from = camp;
+  near.pos = near.from = camp + 1;
+  urgent.pos = urgent.from = camp + 3;
+  for (const patient of [near, urgent]) {
+    patient.hp = 20;
+    patient.casualty = { deadline: 24 };
+  }
+  state.stock.meds = 0;
+  state.animals = [];
+  state.incidents.next = state.threats.next = 1000;
+  state.pause = false;
+  assert.ok(C.setWorkPriority(state, rescuer.id, 'heal', 1));
+  assert.ok(C.prioritizeRescue(state, urgent.id));
+  assert.ok(C.advance(state, meta));
+  assert.equal(rescuer.task?.patient, urgent.id);
+  for (let i = 0; i < 10 && urgent.casualty; i++) assert.ok(C.advance(state, meta));
+  assert.equal(urgent.casualty, undefined);
+  assert.ok(urgent.hp >= 30);
+  assert.equal(urgent.task.job, 'convalesce');
+  assert.ok(near.casualty);
+  assert.equal(state.stock.meds, 0);
+});
+
+test('rescue dispatch uses the assigned medicine priority across the crew', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [helper, medic, patient] = state.colonists;
+  for (const cell of [camp - 1, camp, camp + 1, camp + 2]) state.tiles[cell] = { type: 'grass', variant: 0 };
+  helper.pos = helper.from = camp;
+  medic.pos = medic.from = camp - 1;
+  patient.pos = patient.from = camp + 2;
+  patient.hp = 20;
+  patient.casualty = { deadline: 24 };
+  C.setWorkPriority(state, helper.id, 'heal', 2);
+  C.setWorkPriority(state, medic.id, 'heal', 1);
+  state.animals = [];
+  state.incidents.next = state.threats.next = 1000;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(medic.task?.patient, patient.id);
+  assert.notEqual(helper.task?.job, 'rescue');
+});
+
+test('a rescue can detour around a nearby hostile without walking into its reach', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let y = -4; y <= 4; y++) for (let x = -6; x <= 6; x++) {
+    state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  }
+  const [patient, rescuer, other] = state.colonists;
+  patient.pos = patient.from = camp + 4;
+  patient.hp = 20;
+  patient.casualty = { deadline: 24 };
+  rescuer.pos = rescuer.from = camp - 4;
+  state.animals = [{ id: 1301, kind: 'wolf', pos: camp, from: camp, origin: camp, staggerUntil: 100 }];
+  state.incidents.next = state.threats.next = 1000;
+  state.pause = false;
+  assert.ok(C.setWorkPriority(state, rescuer.id, 'heal', 1));
+  assert.ok(C.setDraft(state, other.id, true));
+  other.pos = other.from = camp + 6;
+  assert.ok(C.advance(state, meta));
+  assert.equal(rescuer.task?.job, 'rescue');
+  assert.ok(rescuer.task.path.length >= 12);
+  assert.ok([rescuer.pos, ...rescuer.task.path].every(pos => C.distance(pos, camp) > 2));
+  while (patient.casualty && state.tick < 24) assert.ok(C.advance(state, meta));
+  assert.equal(patient.casualty, undefined);
+  assert.ok(patient.hp >= 30);
+  assert.ok(!patient.dead);
+});
+
+test('medical perks stabilize a second casualty and let a stretcher use the prepared route', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const plan = roomLayout(['hospitalBed', 'floor', 'floor', 'floor']);
+  for (const { pos, type } of plan) state.tiles[pos] = { type: type === 'floor' ? 'grass' : type, variant: 0 };
+  for (let x = 0; x <= 4; x++) state.tiles[camp + x] = { type: 'grass', variant: 0, floor: true };
+  const [patient, second, rescuer] = state.colonists;
+  patient.pos = patient.from = rescuer.pos = rescuer.from = camp + 2;
+  second.pos = second.from = camp + 3;
+  patient.casualty = { deadline: 24, urgent: true };
+  second.casualty = { deadline: 2 };
+  patient.hp = second.hp = 20;
+  rescuer.perks.push('triageSweep', 'stretcher');
+  assert.ok(C.setWorkPriority(state, rescuer.id, 'heal', 1));
+  state.animals = [];
+  state.incidents.next = state.threats.next = 1000;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.ok(rescuer.task.carrying);
+  assert.equal(second.casualty.stabilizedAt, state.tick);
+  assert.ok(C.takeEffects(state).some(event => event.actor === second.id && event.label === 'Перевязка на ходу!'));
+  assert.ok(C.advance(state, meta));
+  assert.equal(patient.pos, camp);
+  assert.equal(patient.from, camp + 2);
+  assert.equal(second.dead, false);
+  assert.equal(C.casualtyStatus(state, second).remaining, null);
+  state.tiles[plan[1].pos].type = 'grass';
+  assert.ok(C.advance(state, meta));
+  assert.equal(patient.casualty, undefined, 'a newly exposed bed sends the rescuer to safe field care');
+  assert.equal(patient.pos, camp);
+  assert.equal(patient.task.covered, false);
+});
+
 test('a doctor leaves a drafted patient in position and treats them at a warm bed after release', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const plan = roomLayout(['hospitalBed', 'sleepSpot', 'floor', 'floor']);

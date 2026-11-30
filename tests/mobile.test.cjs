@@ -176,6 +176,67 @@ test('a phone player sees shelter and can persist or cancel a recuperation order
   assert.equal(C.isRecovering((await snapshot(page)).state.colonists[0]), false);
 });
 
+test('phone triage shows a casualty, saves rescue priority and keeps time running during treatment', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [patient, rescuer, other] = state.colonists;
+  const start = camp - 4 * C.W - 1, bed = start + C.W + 1;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const pos = start + y * C.W + x;
+    state.tiles[pos] = { variant: 0, type: pos === bed ? 'hospitalBed' :
+      y === 3 && x === 1 ? 'door' : !x || !y || x === 3 || y === 3 ? 'wall' : 'grass' };
+  }
+  state.tiles[camp] = { type: 'grass', variant: 0 };
+  state.tiles[camp + 1] = { type: 'grass', variant: 0 };
+  patient.pos = patient.from = camp + 1;
+  patient.hp = 20;
+  patient.casualty = { deadline: 24 };
+  rescuer.pos = rescuer.from = camp;
+  rescuer.perks.push('stretcher');
+  C.setWorkPriority(state, rescuer.id, 'heal', 1);
+  assert.ok(C.setDraft(state, other.id, true));
+  state.animals = [];
+  state.incidents.next = state.threats.next = 1000;
+  state.stock.meds = 0;
+  const safari = await webkit.launch();
+  t.after(() => safari.close());
+  const page = await mobile(t, { state, meta }, false, safari);
+  const badge = page.locator('#people button').first().locator('.settler-need');
+  await badge.waitFor();
+  assert.equal(await badge.getAttribute('data-need'), 'downed');
+  const counter = page.locator('#casualty-count');
+  assert.equal(await counter.textContent(), '1');
+  await tap(page, 'Меню');
+  await tap(page, /^Раненые и больные/);
+  const sheet = page.locator('#sheet');
+  await sheet.getByText(/^Ждёт помощи/).waitFor();
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await sheet.getByRole('button', { name: new RegExp(patient.name) }).tap();
+  assert.equal(await sheet.getByRole('button', { name: 'Боевой режим' }).count(), 0);
+  await tap(page, /^Спасти в первую очередь/);
+  assert.equal((await snapshot(page)).state.colonists[0].casualty.urgent, true);
+  await tap(page, 'Закрыть');
+  await tap(page, /^Лекарства.*Открыть раненых/);
+  await sheet.getByText(/^Ждёт помощи/).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  await sheet.getByText(/несёт раненого/).waitFor();
+  const underway = (await snapshot(page)).state;
+  assert.equal(underway.colonists[1].task?.pos, bed);
+  assert.ok(underway.colonists[1].task?.carrying);
+  await sheet.getByText(/% здоровья · Восстанавливается/).waitFor();
+  assert.equal(await sheet.getAttribute('data-panel'), 'triage');
+  assert.equal(await counter.isVisible(), false);
+  await sheet.getByRole('button', { name: new RegExp(patient.name) }).tap();
+  assert.equal(await sheet.getByRole('button', { name: /^Снять приоритет спасения/ }).count(), 0);
+  await tap(page, 'Закрыть');
+  await page.locator('#play').evaluate(button => button.click());
+  await page.reload();
+  const savedPatient = (await snapshot(page)).state.colonists[0];
+  assert.equal(savedPatient.casualty, undefined);
+  assert.ok(savedPatient.hp >= 38);
+  assert.equal(savedPatient.pos, bed);
+  assert.equal(savedPatient.task.job, 'convalesce');
+});
+
 test('the touch speed button reaches 7×, restores it on reload and wraps to 1×', async t => {
   const page = await mobile(t);
   for (let speed = 1; speed < 7; speed++) await tap(page, `Скорость ${speed}×`);
