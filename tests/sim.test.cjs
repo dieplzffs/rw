@@ -214,7 +214,7 @@ test('construction reserves no prepaid resources and charges the builder perk on
   assert.equal(s.tiles[table].type, 'table');
   assert.equal(s.tiles[table].rotation, 3);
   assert.equal(s.tiles[table].orderRotation, undefined);
-  assert.equal(s.stock.wood, 16);
+  assert.equal(s.stock.wood, 15);
   const plot = C.home + C.W - 1;
   assert.equal(C.setOrder(s, plot, 'plot'), true);
   assert.equal(C.setOrder(s, plot, null), true);
@@ -332,7 +332,8 @@ test('perk offers roll different rarity mixes and order while keeping cards uniq
   const mixes = new Set();
   let withEpic = 0;
   for (let seed = 1; seed <= 120; seed++) {
-    state.rng = Math.imul(seed, 0x9e3779b1) >>> 0;
+    state.perkRng = { rng: Math.imul(seed, 0x9e3779b1) >>> 0 };
+    const worldRng = state.rng;
     person.perks = [];
     person.skills.wood = { level: 2, xp: C.xpTarget(2) };
     state.offers = [{ id: person.id, job: 'wood', level: 2, cards: ['grain'] }];
@@ -341,13 +342,33 @@ test('perk offers roll different rarity mixes and order while keeping cards uniq
     assert.equal(cards.length, 3);
     assert.equal(new Set(cards).size, 3);
     assert.ok(cards.every(id => id !== 'grain' && perks.get(id).job === 'wood'));
+    assert.ok(cards.some(id => !perks.get(id).repeatable));
+    assert.equal(state.rng, worldRng);
     const rarities = cards.map(id => perks.get(id).rarity);
+    assert.ok(rarities.filter(rarity => rarity === 'Эпическая').length <= 1);
     mixes.add(rarities.join('/'));
     if (rarities.includes('Эпическая')) withEpic++;
   }
   assert.ok(mixes.has('Обычная/Обычная/Обычная'));
   assert.ok(mixes.has('Редкая/Обычная/Обычная'));
   assert.ok(withEpic > 0 && withEpic < 60);
+});
+
+test('every branch can deal an unlearned signature and keeps the next roll after saving', () => {
+  const state = C.create(711), person = state.colonists[0];
+  const specs = new Map(C.perks.map(perk => [perk.id, perk]));
+  for (const job of Object.keys(C.workTypes)) {
+    const card = job + '.pace';
+    person.perks = [];
+    person.skills[job] = { level: 2, xp: C.xpTarget(2) };
+    state.offers = [{ id: person.id, job, level: 2, cards: [card] }];
+    const restored = JSON.parse(JSON.stringify(state));
+    assert.ok(C.pick(state, card));
+    assert.ok(C.pick(restored, card));
+    const { cards } = state.offers[0];
+    assert.deepEqual(state.offers, restored.offers);
+    assert.ok(cards.some(id => specs.get(id).job === job && !specs.get(id).repeatable), job);
+  }
 });
 
 test('ordinary opening play has time to settle before the first skill offer', () => {
@@ -496,6 +517,117 @@ test('axe perks produce distinct work events and resolve their impact exactly on
       assert.equal(state.stock.wood, 18);
     }
   }
+});
+
+test('specialist perks change outputs without counting the same harvest twice', () => {
+  function workplace(job, perks, tile) {
+    const meta = C.emptyMeta(), state = C.create(711, meta), [worker, ...others] = state.colonists;
+    const pos = C.home - C.W;
+    state.animals = [];
+    state.rng = 0;
+    state.pause = false;
+    others.forEach(person => { person.dead = true; });
+    worker.pos = worker.from = C.home;
+    worker.task = { job, pos, path: [], work: 20 };
+    worker.perks = perks;
+    Object.assign(state.tiles[pos], tile);
+    return { state, worker, pos, tick: () => assert.ok(C.advance(state, meta)) };
+  }
+
+  const logging = workplace('wood', ['logStacker'], { type: 'tree', order: 'wood' });
+  const yard = logging.pos + 1;
+  assert.equal(C.queuePlacement(logging.state, [yard], 'stockpile'), 1);
+  logging.tick();
+  assert.deepEqual(C.stackAt(logging.state, yard), { pos: yard, key: 'wood', amount: 4 });
+  assert.deepEqual(logging.state.piles, [{ pos: logging.pos, key: 'wood', amount: 1 }]);
+
+  const farming = workplace('farm', ['frostHarvest', 'double', 'basket'], { type: 'field', ready: 0 });
+  farming.state.weather = 'cold';
+  farming.tick();
+  assert.equal(farming.state.stock.food, 16 + 2 * 4 + 1);
+
+  const copper = workplace('mineCopper', ['oreSifter'], { type: 'copperVein', order: 'mineCopper' });
+  copper.tick();
+  assert.deepEqual(copper.state.piles.map(({ key, amount }) => [key, amount]), [['copperOre', 6], ['stone', 2]]);
+
+  const cook = workplace('butcher', ['cleanCuts'], { type: 'butcherTable' });
+  cook.worker.carry = { key: 'carcass-goat', amount: 1 };
+  cook.tick();
+  assert.deepEqual(cook.state.piles, [{ pos: cook.pos, key: 'meat-goat', amount: 11 }]);
+
+  const mason = workplace('cutStone', ['stoneReuse'], { type: 'stonecutter', cutNow: true });
+  mason.state.stock.stone = 2;
+  mason.tick();
+  assert.equal(mason.state.stock.stone, 1);
+  assert.equal(mason.state.stock.blocks, 3);
+
+  const angler = workplace('fish', ['secondCast'], { type: 'fishing', ready: 0, order: 'fish' });
+  angler.tick();
+  assert.equal(angler.state.stock.food, 16 + 12);
+});
+
+test('first aid relieves symptoms once before the treatment consumes medicine', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  worker.pos = worker.from = C.home;
+  worker.hp = 35;
+  worker.sick = 30;
+  worker.perks.push('firstAid');
+  worker.task = { job: 'heal', patient: worker.id, pos: worker.pos, path: [], work: 0 };
+  state.animals = [];
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.equal(worker.sick, 14);
+  assert.equal(state.stock.meds, 2);
+  assert.ok(C.takeEffects(state).some(effect => effect.label === 'Первая помощь!'));
+  assert.ok(C.advance(state, meta));
+  assert.equal(worker.sick, 13);
+  assert.equal(C.takeEffects(state).filter(effect => effect.label === 'Первая помощь!').length, 0);
+});
+
+test('backhaul respects work priorities and keeps differently typed supplies separate', () => {
+  for (const enabled of [true, false]) {
+    const meta = C.emptyMeta(), s = C.create(711, meta), [carrier, ...others] = s.colonists;
+    others.forEach(person => { person.dead = true; });
+    const destination = C.home - C.W, source = destination - C.W;
+    assert.equal(C.queuePlacement(s, [destination, destination + 1], 'stockpile'), 2);
+    s.animals = [];
+    s.rng = 0;
+    s.pause = false;
+    s.piles = [{ pos: source, key: 'stone', amount: 2 }];
+    carrier.pos = carrier.from = destination;
+    carrier.perks.push('backhaul');
+    carrier.carry = { key: 'wood', amount: 1 };
+    carrier.task = { job: 'deliver', pos: destination, path: [] };
+    if (!enabled) assert.ok(C.setWorkPriority(s, carrier.id, 'haul', 0));
+    assert.ok(C.advance(s, meta));
+    assert.deepEqual(C.stackAt(s, destination), { pos: destination, key: 'wood', amount: 1 });
+    assert.equal(s.piles.length, enabled ? 0 : 1);
+    if (enabled) {
+      assert.deepEqual(carrier.carry, { key: 'stone', amount: 2 });
+      until(s, meta, () => C.stackAt(s, destination + 1)?.key === 'stone', 5);
+      assert.deepEqual(C.stackAt(s, destination + 1), { pos: destination + 1, key: 'stone', amount: 2 });
+    } else assert.equal(carrier.carry, undefined);
+  }
+});
+
+test('joinery advances a nearby blueprint without paying for it or completing it', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta), [builder, ...others] = s.colonists;
+  others.forEach(person => { person.dead = true; });
+  const pos = C.home - C.W, next = pos + 1;
+  assert.equal(C.queuePlacement(s, [pos, next], 'wall'), 2);
+  s.rng = 0;
+  s.animals = [];
+  s.pause = false;
+  builder.pos = builder.from = C.home;
+  builder.perks.push('joinery');
+  builder.task = { job: 'build', project: 'wall', pos, path: [], work: 3 };
+  assert.ok(C.advance(s, meta));
+  assert.equal(s.tiles[pos].type, 'wall');
+  assert.equal(s.tiles[next].order, 'wall');
+  assert.equal(s.tiles[next].buildWork, 1);
+  assert.equal(s.tiles[next].delivered, undefined);
+  assert.equal(s.stock.wood, 16);
 });
 
 test('a felled tree drops logs with or without a stockpile and the same logs are hauled after reload', () => {
@@ -1693,7 +1825,10 @@ test('wildlife can be hunted after a reload and a goat led into an enclosure pro
   assert.equal(C.activeAnimals(resumed).includes(hunted), false);
   assert.ok(resumed.log.some(entry => entry.text.includes('заканчивает охоту')));
   const milkAt = tamed.milkAt;
+  const husbandryXP = () => resumed.colonists.reduce((total, person) => total + person.skills.tame.xp, 0);
+  const beforeMilking = husbandryXP();
   until(resumed, meta, () => tamed.milkAt > milkAt);
+  assert.equal(husbandryXP(), beforeMilking + 2);
   assert.ok(C.penInfo(resumed, pen).cells.has(tamed.pos));
   assert.ok(C.setOrder(resumed, gate, 'dismantle'));
   until(resumed, meta, () => tamed.pen === undefined);
