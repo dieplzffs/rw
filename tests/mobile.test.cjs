@@ -886,6 +886,63 @@ test('camera can follow a settler and return to the camp', async t => {
   await page.waitForFunction(() => window.testCamera?.follow === null);
 });
 
+test('settler movement stays continuous after reload, pause and a modal', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const person = state.colonists[0];
+  Object.assign(person, { from: C.home - 1, pos: C.home, drafted: true,
+    task: { job: 'move', pos: C.home + 2, path: [C.home + 1, C.home + 2] } });
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(id => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, now, blend, ...args) => {
+      const { from, pos } = state.colonists.find(person => person.id === id);
+      window.step = { tick: state.tick, from, pos, blend };
+      render(canvas, state, view, now, blend, ...args);
+    };
+  }, person.id);
+  const sample = async ms => {
+    await page.clock.runFor(ms);
+    return page.evaluate(() => window.step);
+  };
+  const click = locator => locator.evaluate(button => button.click());
+  const play = page.locator('#play');
+  const loaded = await sample(64);
+  assert.deepEqual(loaded, { tick: 0, from: C.home - 1, pos: C.home, blend: 1 });
+  await click(play);
+  assert.deepEqual(await sample(64), loaded, 'starting a loaded save must not replay its last step');
+
+  const walking = await sample(C.tickDuration(state) + 96);
+  assert.equal(walking.tick, 1);
+  assert.equal(walking.pos, C.home + 1);
+  assert.ok(walking.blend > 0 && walking.blend < 1);
+  await click(play);
+  const paused = await sample(200);
+  assert.equal(paused.tick, walking.tick);
+  assert.ok(paused.blend >= walking.blend && paused.blend < 1);
+  assert.deepEqual(await sample(200), paused, 'pausing freezes the visible stride');
+  await click(play);
+  const resumed = await sample(64);
+  assert.equal(resumed.tick, walking.tick);
+  assert.ok(resumed.blend > paused.blend && resumed.blend < 1);
+
+  await click(page.locator('#menu'));
+  await click(page.getByRole('button', { name: /^Перезапустить забег/ }));
+  const inModal = await sample(200);
+  assert.equal(inModal.tick, resumed.tick);
+  assert.ok(inModal.blend >= resumed.blend && inModal.blend < 1);
+  assert.deepEqual(await sample(200), inModal, 'the modal also freezes the stride');
+  await click(page.getByRole('button', { name: 'Отмена', exact: true }));
+  const afterModal = await sample(64);
+  assert.equal(afterModal.tick, inModal.tick);
+  assert.ok(afterModal.blend > inModal.blend);
+  const next = await sample(250);
+  assert.equal(next.from, walking.pos);
+  assert.equal(next.pos, C.home + 2);
+});
+
 test('a landmark can be opened with a thumb-sized tap from the overview', async t => {
   const page = await mobile(t);
   await tap(page, 'Походы');
