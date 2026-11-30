@@ -351,13 +351,17 @@ test('perk offers roll different rarity mixes and order while keeping cards uniq
 });
 
 test('ordinary opening play has time to settle before the first skill offer', () => {
+  assert.deepEqual([1, 2, 3, 4].map(C.xpTarget), [28, 54, 86, 124]);
   for (const seed of [0, 12, 42, 711, 712, 9934]) {
-    const meta = C.emptyMeta(), state = C.create(seed, meta, { scenario: 'pioneers' });
-    assert.ok(C.setOrder(state, C.home - C.W, 'bed'));
-    assert.ok(C.setOrder(state, C.home + C.W - 1, 'field'));
+    const meta = Sim.emptyMeta(), state = Sim.create(seed, meta, { scenario: 'pioneers' });
+    const map = Sim.forMap(state.mapVersion);
+    assert.ok(map.setOrder(state, state.camp - map.W, 'bed'));
+    assert.ok(map.setOrder(state, state.camp + map.W - 1, 'field'));
     state.pause = false;
-    for (let tick = 0; tick < 66; tick++) assert.ok(C.advance(state, meta));
-    assert.ok(state.offers.length <= 1, 'seed ' + seed);
+    for (let tick = 0; tick < 2 * map.DAY; tick++) {
+      assert.ok(map.advance(state, meta));
+      assert.equal(state.offers.length, 0, 'seed ' + seed);
+    }
   }
 });
 
@@ -377,15 +381,22 @@ test('a pending perk allows time to advance and preserves further experience', (
 });
 
 test('old saves keep their skill level, pending cards and fractional progress on the slower curve', () => {
-  const state = C.create(711), person = state.colonists[0];
-  delete state.skillCurve;
-  person.skills.wood = { level: 2, xp: 5 };
-  state.offers.push({ id: person.id, job: 'wood', level: 2, cards: ['grain', 'axeCrit', 'cleave'] });
-  C.expandSave(state);
-  assert.deepEqual(person.skills.wood, { level: 2, xp: C.xpTarget(2) / 2 });
-  assert.equal(state.offers.length, 1);
-  C.expandSave(state);
-  assert.deepEqual(person.skills.wood, { level: 2, xp: C.xpTarget(2) / 2 });
+  for (const [version, previousTarget] of [[undefined, 10], [2, 30]]) {
+    const state = C.create(711), person = state.colonists[0];
+    state.skillCurve = version;
+    person.skills.wood = { level: 2, xp: previousTarget * 1.5 };
+    person.skills.mine = { level: 2, xp: previousTarget / 2 };
+    person.perks.push('faultLine');
+    const offer = { id: person.id, job: 'wood', level: 2, cards: ['grain', 'axeCrit', 'cleave'] };
+    state.offers.push(offer);
+    for (let reload = 0; reload < 2; reload++) {
+      C.expandSave(state);
+      assert.deepEqual(person.skills.wood, { level: 2, xp: C.xpTarget(2) * 1.5 });
+      assert.deepEqual(person.skills.mine, { level: 2, xp: C.xpTarget(2) / 2 });
+      assert.deepEqual(state.offers, [offer]);
+      assert.deepEqual(person.perks, ['faultLine']);
+    }
+  }
 });
 
 test('a miner earns three mining perks even when construction and woodcutting are queued', () => {
