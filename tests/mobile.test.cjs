@@ -1150,7 +1150,10 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   state.speed = 3;
   const page = await mobile(t, { state, meta });
   const client = await page.context().newCDPSession(page);
-  const livestock = () => page.keyboard.press('F4');
+  const livestock = async () => {
+    await tap(page, 'Меню');
+    await tap(page, /^Домашние животные/);
+  };
   await livestock();
   await tap(page, 'Разметить ограду');
   assert.equal(await page.getByRole('button', { name: 'Контур ограды' }).getAttribute('aria-pressed'), 'true');
@@ -1171,7 +1174,8 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   assert.equal(saved.tiles[marker].order, 'pen');
   assert.equal(saved.tiles.filter(tile => C.blueprint(tile) === 'fence').length, 13);
 
-  await page.keyboard.press('F5');
+  await tap(page, 'Походы');
+  await tap(page, /^Живность и рудники/);
   await tap(page, /^Дикая коза/);
   await tap(page, /^Приручить/);
   await page.locator('#center').tap();
