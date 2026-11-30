@@ -48,6 +48,55 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('repeated selection cycles through a building, cargo, wildlife and each settler on its second cell', async t => {
+  for (const desktop of [false, true]) await t.test(desktop ? 'mouse' : 'touch', async t => {
+    const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+    const anchor = C.home, pos = anchor + C.W;
+    state.tiles[anchor] = { type: 'grass', variant: 0 };
+    state.tiles[pos] = { type: 'grass', variant: 0 };
+    assert.ok(C.setOrder(state, anchor, 'sleepSpot', 0));
+    assert.deepEqual(C.buildingCells(state, pos), [anchor, pos]);
+    const [first, second, third] = state.colonists;
+    for (const c of [first, second]) c.pos = c.from = pos;
+    const other = pos + 1;
+    state.tiles[other] = { type: 'grass', variant: 0 };
+    third.pos = third.from = other;
+    const goat = state.animals.find(animal => animal.kind === 'goat');
+    goat.pos = goat.from = pos;
+    state.animals = [goat];
+    state.piles = [{ pos, key: 'wood', amount: 4 }];
+    state.stacks = [];
+    const page = await mobile(t, { state, meta }, desktop);
+    const { width, height } = page.viewportSize(), x = width / 2, step = desktop ? 53 : 36, y = height / 2 + step;
+    const click = (column = x) => desktop ? page.mouse.click(column, y) : page.touchscreen.tap(column, y);
+    const sheet = page.locator('#sheet');
+    const expectSelection = async (panel, title) => {
+      assert.equal(await sheet.getAttribute('data-panel'), panel);
+      assert.match(await page.locator('#sheet-title').innerText(), title);
+      assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y).id, { x, y }), 'world');
+    };
+    await click();
+    await expectSelection('tile', /Спальное место/);
+    await click();
+    await expectSelection('cargo', /^Древесина$/);
+    await page.getByText('4 древесины', { exact: true }).waitFor();
+    await click();
+    await expectSelection('animal', /коза/i);
+    await click();
+    await expectSelection('person', new RegExp('^' + first.name));
+    await click();
+    await expectSelection('person', new RegExp('^' + second.name));
+    await click();
+    await expectSelection('tile', /Спальное место/);
+
+    await click(x + step);
+    assert.match(await page.locator('#sheet-title').innerText(), new RegExp('^' + third.name));
+    await page.locator('#close').click();
+    await click();
+    await expectSelection('tile', /Спальное место/);
+  });
+});
+
 test('build previews, blueprints and selection outlines cover every cell of rotated buildings', async t => {
   const page = await mobile(t);
   const issues = await page.evaluate(() => {
