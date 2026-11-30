@@ -412,6 +412,12 @@ test('raiders telegraph a breach and temporarily open a closed door through a co
   state.threats.active = { kind: 'raid', name: 'Налётчики', pos: outside, until: 55, count: 1, phase: 'attack', stolen: 0 };
   state.incidents.next = 10000;
   state.pause = false;
+  const fenced = structuredClone(state);
+  fenced.tiles[door].type = 'fenceGate';
+  assert.ok(engine.advance(fenced, meta));
+  assert.equal(engine.threatStatus(fenced).breach.required, 2);
+  until(fenced, meta, s => s.tiles[door].doorOpen, 6);
+  assert.equal(fenced.tick, 4);
   assert.ok(engine.advance(state, meta));
   assert.deepEqual(engine.threatStatus(state).breach, { pos: door, progress: 1, required: 3, nextAt: 4 });
   assert.ok(!state.tiles[door].doorOpen);
@@ -1898,6 +1904,29 @@ test('an unlocked shield perk spends the protector’s block on a neighboring al
   wolf.biteAt = 2;
   assert.ok(C.advance(state, meta));
   assert.equal(C.takeEffects(state).find(event => event.kind === 'counter').label, '−8');
+});
+
+test('the between-run shield unlock adds its signature to later combat offers', () => {
+  function firstOffer(meta) {
+    const state = C.create(711, meta), [fighter, ...others] = state.colonists;
+    for (const person of others) person.dead = true;
+    fighter.pos = fighter.from = C.home;
+    fighter.perks.push(...C.perks.filter(perk => perk.job === 'combat' && !perk.repeatable && perk.id !== 'interpose').map(perk => perk.id));
+    fighter.skills.combat.xp = C.xpTarget(1) - 1;
+    C.setDraft(state, fighter.id, true);
+    const pos = C.home + 1;
+    state.tiles[C.home].type = state.tiles[pos].type = 'grass';
+    state.animals = [{ id: 42, kind: 'wolf', pos, from: pos, origin: pos, hp: 60 }];
+    state.pause = false;
+    for (let i = 0; i < 2; i++) assert.ok(C.advance(state, meta));
+    assert.equal(state.offers[0].job, 'combat');
+    return state.offers[0].cards;
+  }
+  const meta = C.emptyMeta();
+  assert.ok(!firstOffer(meta).includes('interpose'));
+  meta.embers = 3;
+  assert.ok(C.unlock(meta, 'interpose'));
+  assert.ok(firstOffer(meta).includes('interpose'));
 });
 
 test('landmarks can be restored into an old save without changing terrain or RNG', () => {
