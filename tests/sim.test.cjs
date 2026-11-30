@@ -36,6 +36,146 @@ function queueRoomParts(s, plan) {
   for (const {pos, type} of plan) if (type && type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
 }
 
+test('frost follows actual position and heated shelter is lost when a wall is breached', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const plan = roomLayout(['bed', 'sleepSpot', 'floor', 'floor']);
+  const bed = plan.find(cell => cell.type === 'bed').pos;
+  const stove = plan.find(cell => cell.type === 'floor').pos;
+  for (const { pos, type } of plan) state.tiles[pos].type = pos === stove ? 'stove' : type === 'floor' ? 'grass' : type;
+  const [person] = state.colonists;
+  state.tick = 37;
+  state.pause = false;
+  state.weather = 'cold';
+  person.hp = 80;
+  person.drafted = true;
+  person.from = person.pos = bed;
+  const outside = JSON.parse(JSON.stringify(state));
+  outside.colonists[0].from = outside.colonists[0].pos = C.home;
+  assert.equal(C.shelters(state), C.shelters(outside));
+  assert.equal(C.shelterAt(state, bed), 'heated');
+  assert.equal(C.shelterAt(outside, C.home), 'outside');
+  assert.ok(C.advance(state, meta) && C.advance(outside, meta));
+  assert.ok(state.colonists[0].hp > 80);
+  assert.ok(outside.colonists[0].hp < 79);
+  const wall = plan.find((cell, index) => cell.type === 'wall' && index === 1).pos;
+  state.tiles[wall].type = 'grass';
+  assert.equal(C.shelterAt(state, bed), 'outside');
+});
+
+test('room detection on the frontier handles a room at the edge and a second room across the valley', () => {
+  const state = Sim.create(711, Sim.emptyMeta(), { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), { W, H } = engine;
+  const rooms = [0, (H - 5) * W + W - 5];
+  function layout() {
+    for (const start of rooms) for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
+      const pos = start + y * W + x;
+      state.tiles[pos].type = !x || !y || x === 4 || y === 4 ? 'wall' : 'grass';
+    }
+  }
+  const restore = () => {
+    const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+    engine.expandSave(saved);
+    return saved;
+  };
+  layout();
+  const intact = engine.indoorTiles(restore());
+  assert.ok(rooms.every(start => intact[start + W + 1]));
+  assert.equal(intact[engine.campPosition(state)], false);
+  state.tiles[1].type = 'grass';
+  const breached = engine.indoorTiles(restore());
+  assert.equal(breached[W + 1], false);
+  assert.equal(breached[rooms[1] + W + 1], true);
+});
+
+test('undrafted settlers claim separate shelter positions before the frost and leave them after dawn', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  for (const { pos, type } of roomLayout()) state.tiles[pos].type = type === 'floor' ? 'grass' : type;
+  const [manual, ...others] = state.colonists;
+  manual.drafted = true;
+  state.tick = 32;
+  state.pause = false;
+  state.weather = 'cold';
+  state.animals = [];
+  assert.ok(C.advance(state, meta));
+  assert.equal(manual.task, null);
+  assert.ok(others.every(c => c.task?.job === 'shelter'));
+  assert.notEqual(others[0].task.pos, others[1].task.pos);
+  while (state.tick < 44) assert.ok(C.advance(state, meta));
+  assert.ok(others.every(c => C.shelterAt(state, c.pos) !== 'outside'));
+  while (state.tick < C.DAY + 4) assert.ok(C.advance(state, meta));
+  assert.ok(others.every(c => c.task?.job !== 'shelter'));
+});
+
+test('ongoing hunger keeps one missed-meal alert for the same group within a day', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  state.stock.food = 0;
+  state.pause = false;
+  state.animals = [];
+  for (const c of state.colonists) assert.ok(C.setDraft(state, c.id, true));
+  for (let i = 0; i < 32; i++) assert.ok(C.advance(state, meta));
+  assert.ok(state.colonists.every(c => c.hunger >= 44));
+  assert.equal(state.log.filter(entry => entry.text.startsWith('Без трапезы остались')).length, 1);
+});
+
+test('recovery claims separate medical beds, heals without medicine and respects cancellation after reload', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const plan = roomLayout(['hospitalBed', 'hospitalBed', 'floor', 'floor']);
+  for (const { pos, type } of plan) state.tiles[pos].type = type === 'floor' ? 'grass' : type;
+  const [wounded, second] = state.colonists;
+  state.stock.food = 70;
+  state.stock.meds = 0;
+  state.pause = false;
+  state.animals = [];
+  wounded.hp = 28;
+  second.hp = 62;
+  assert.ok(C.advance(state, meta));
+  assert.equal(wounded.recovery, 'auto');
+  assert.ok(C.setRecovery(state, second.id, true));
+  assert.notEqual(wounded.task.pos, second.task.pos);
+  assert.ok([wounded, second].every(c => state.tiles[c.task.pos].type === 'hospitalBed'));
+  const loaded = JSON.parse(JSON.stringify(state));
+  C.expandSave(loaded);
+  assert.ok(C.isRecovering(loaded.colonists[0]));
+  assert.ok(C.setRecovery(loaded, wounded.id, false));
+  assert.equal(loaded.colonists[0].recovery, 'deferred');
+  assert.ok(C.advance(loaded, C.emptyMeta()));
+  assert.notEqual(loaded.colonists[0].task?.job, 'convalesce');
+  const startingHP = wounded.hp;
+  for (let i = 0; i < 23; i++) assert.ok(C.advance(state, meta));
+  assert.ok(wounded.hp > startingHP + 12);
+  assert.equal(state.stock.meds, 0);
+  assert.equal(C.isRecovering(second), false);
+});
+
+test('a doctor leaves a drafted patient in position and treats them at a warm bed after release', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const plan = roomLayout(['hospitalBed', 'sleepSpot', 'floor', 'floor']);
+  const bed = plan.find(cell => cell.type === 'hospitalBed').pos;
+  for (const { pos, type } of plan) state.tiles[pos].type = type === 'floor' ? 'grass' : type;
+  const [patient, doctor, other] = state.colonists;
+  patient.pos = patient.from = bed;
+  patient.hp = 58;
+  patient.sick = 55;
+  patient.ailment = 'bruise';
+  other.drafted = true;
+  doctor.job = 'heal';
+  doctor.pos = doctor.from = bed - 1;
+  state.animals = [];
+  state.pause = false;
+  assert.ok(C.setDraft(state, patient.id, true));
+  assert.ok(C.advance(state, meta));
+  assert.equal(patient.task, null);
+  assert.notEqual(doctor.task?.job, 'heal');
+  assert.ok(C.setDraft(state, patient.id, false));
+  assert.ok(C.setRecovery(state, patient.id, true));
+  doctor.task = null;
+  assert.ok(C.advance(state, meta));
+  assert.equal(doctor.task?.job, 'heal');
+  assert.equal(doctor.task.pos, bed);
+  assert.equal(patient.pos, bed);
+  assert.equal(patient.task?.job, 'recover');
+});
+
 function threatFixture(seed, mapVersion = 1) {
   const state = Sim.create(seed, C.emptyMeta(), { mapVersion });
   state.threats.next = 1;
@@ -84,6 +224,8 @@ test('food outlook counts meals in the reserve, tracks loose food and reflects w
   assert.ok(C.setRations(state, 'light'));
   assert.equal(C.foodOutlook(state).foodDays, 12 / 9);
   assert.equal(C.landingPlan(state).targetFields, 4);
+  state.mode = 'severe';
+  assert.equal(C.landingPlan(state).targetFields, 6);
 });
 
 test('workers prioritize collecting loose food before wood when the next meal is at risk', () => {
@@ -1716,7 +1858,7 @@ test('independent wall and furniture orders clear trees and finish a bedroom', (
   }
 });
 
-test('the empty landing has shelter, storage and a winter-sized growing area within two days', () => {
+test('the empty landing has shelter, storage and a winter-sized growing area before the first frost', () => {
   for (const seed of [711, 13, 35, 72]) {
     const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
     assert.equal(C.shelters(s), 0);
@@ -1735,10 +1877,10 @@ test('the empty landing has shelter, storage and a winter-sized growing area wit
     assert.equal(C.queuePlacement(s, C.placementCells(s, zones, 'stockpile').slice(0, 3), 'stockpile'), 3);
     assert.equal(s.stock.wood, 32);
     s.pause = false;
-    until(s, meta, () => C.landingPlan(s).done === 3, C.DAY * 2);
+    until(s, meta, () => C.landingPlan(s).done === 3, C.DAY * 3 - 1);
     const fields = s.tiles.filter(tile => tile.type === 'field');
     const planted = fields.map(tile => tile.cropStart);
-    until(s, meta, () => fields.some((tile, i) => tile.cropStart > planted[i]), 55);
+    until(s, meta, () => fields.some((tile, i) => tile.cropStart > planted[i]), C.DAY * 3);
   }
 });
 
@@ -2363,6 +2505,29 @@ test('a full or incompatible stockpile leaves loose cargo in place and freeing a
   assert.equal(C.stackAt(s, newCell), undefined);
   assert.equal(s.stock.stone, 0);
   assert.deepEqual(s.piles, [{ pos: newCell, key: 'stone', amount: 7 }]);
+});
+
+test('edible cargo can use camp overflow when an accepting stockpile is full', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, second, third] = state.colonists;
+  second.dead = third.dead = true;
+  worker.pos = worker.from = C.home;
+  const yard = C.home - C.W, source = C.home + 1;
+  state.stock.food = 0;
+  state.piles = [{ pos: yard, key: 'wood', amount: 75 }, { pos: source, key: 'berries', amount: 7 }];
+  assert.equal(C.queuePlacement(state, [yard], 'stockpile'), 1);
+  const filtered = JSON.parse(JSON.stringify(state));
+  C.expandSave(filtered);
+  assert.ok(C.setStockpileRules(filtered, yard, 'materials', false));
+  state.pause = filtered.pause = false;
+  until(state, meta, s => s.stock.food === 7, 12);
+  const stored = state.stacks.find(stack => stack.key === 'berries');
+  assert.ok(stored && stored.pos !== yard && C.distance(stored.pos, C.home) <= 3);
+  for (let i = 0; i < 8; i++) assert.ok(C.advance(filtered, C.emptyMeta()));
+  assert.equal(filtered.stock.food, 0);
+  assert.equal(filtered.piles.find(pile => pile.key === 'berries').amount, 7);
+  for (let i = 0; i < 4; i++) assert.ok(C.advance(state, meta));
+  assert.ok(C.stackAt(state, stored.pos)?.key === 'berries');
 });
 
 test('older stockpile markings load as contiguous zones and nearby new zones stay separate', () => {

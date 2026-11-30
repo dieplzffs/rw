@@ -48,6 +48,34 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('a phone player sees shelter and can persist or cancel a recuperation order', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), patient = state.colonists[0];
+  const start = C.home - C.W * 4 - 1;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const tile = state.tiles[start + y * C.W + x];
+    tile.type = y === 3 && x === 1 ? 'door' : !y || !x || y === 3 || x === 3 ? 'wall' : 'grass';
+  }
+  patient.pos = patient.from = start + C.W + 1;
+  state.tiles[patient.pos].type = 'hospitalBed';
+  patient.hp = 56;
+  const page = await mobile(t, { state, meta });
+  const portrait = page.locator('#people button').first();
+  await portrait.tap();
+  await page.getByText('Укрытие · Под крышей').waitFor();
+  await tap(page, /^Отправить на восстановление/);
+  await page.getByText('Восстанавливается', { exact: true }).waitFor();
+  await tap(page, 'Закрыть');
+  const badge = portrait.locator('.settler-need');
+  assert.equal(await badge.getAttribute('data-need'), 'recovery');
+  assert.match(await portrait.getAttribute('aria-label'), /Восстанавливается/);
+  await page.reload();
+  await portrait.tap();
+  assert.equal((await snapshot(page)).state.colonists[0].task.job, 'convalesce');
+  await tap(page, /^Вернуть к работе/);
+  await page.getByRole('button', { name: /^Отправить на восстановление/ }).waitFor();
+  assert.equal(C.isRecovering((await snapshot(page)).state.colonists[0]), false);
+});
+
 test('the touch speed button reaches 7×, restores it on reload and wraps to 1×', async t => {
   const page = await mobile(t);
   for (let speed = 1; speed < 7; speed++) await tap(page, `Скорость ${speed}×`);
@@ -1130,6 +1158,25 @@ test('the map overview leaves smooth fog beyond the playable tiles in snowy weat
   assert.ok(inside > 16, 'playable terrain remains visible');
 });
 
+test('the large map overview uses winter ground colors on the first cold frame', async t => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const pos = state.tiles.findIndex(tile => tile.type === 'grass' && !tile.order);
+  state.weather = 'cold';
+  const page = await mobile(t, { state: Sim.packState(state), meta });
+  await page.evaluate(pos => {
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      if (source instanceof HTMLCanvasElement && source.width === 250 && source.height === 250) {
+        window.winterGround = [...source.getContext('2d').getImageData(pos % 250, Math.floor(pos / 250), 1, 1).data];
+      }
+      return draw.call(this, source, ...args);
+    };
+  }, pos);
+  await page.keyboard.press('F8');
+  await page.waitForFunction(() => window.winterGround?.length === 4);
+  assert.deepEqual(await page.evaluate(() => window.winterGround), [0xa2, 0xb1, 0xa2, 255]);
+});
+
 test('an old thaw save opens on day 15 and can continue past it', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 14 * C.DAY;
@@ -1159,7 +1206,7 @@ test('an old thaw save opens on day 15 and can continue past it', async t => {
 test('a player can recover the lens, build the tower and choose to evacuate after help arrives', { timeout: 45000 }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 7 * C.DAY + 8;
-  state.speed = 3;
+  state.speed = 7;
   state.stock = { wood: 72, food: 84, meds: 4 };
   state.tiles[C.home + C.W - 1].type = 'hut';
   const page = await mobile(t, { state, meta });
@@ -1323,6 +1370,7 @@ test('a floor gesture fills a rectangular area', async t => {
 
 test('the dock plans a perimeter, prioritizes a blueprint and cancels the whole area', async t => {
   const state = C.create(711);
+  state.stock.wood = 11;
   for (let y = 1; y <= 3; y++) for (let x = 0; x <= 2; x++) {
     state.tiles[C.home - y * C.W + x].type = 'grass';
   }
@@ -1338,15 +1386,29 @@ test('the dock plans a perimeter, prioritizes a blueprint and cancels the whole 
   const client = await page.context().newCDPSession(page);
   const dispatch = (type, touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
   const begin = { x: 195, y: 313 }, end = { x: 265, y: 386 };
+  await page.evaluate(() => {
+    const engine = Colony.forMap(1), place = engine.placementCells;
+    window.placementChecks = 0;
+    engine.placementCells = (...args) => {
+      window.placementChecks++;
+      return place(...args);
+    };
+  });
   const drag = async preview => {
     await dispatch('touchStart', [begin]);
     await dispatch('touchMove', [end]);
-    if (preview) assert.match(await page.locator('#draft-total').textContent(), /8 клеток · до 16 древесины/);
+    if (preview) {
+      assert.match(await page.locator('#draft-total').textContent(), /8 клеток · до 16 древесины · не хватает 5/);
+      const checks = await page.evaluate(() => window.placementChecks);
+      await dispatch('touchMove', [{ x: end.x + 2, y: end.y + 1 }]);
+      assert.equal(await page.evaluate(() => window.placementChecks), checks);
+    }
     await dispatch('touchEnd', []);
   };
   await drag(true);
   let saved = (await snapshot(page)).state;
   assert.equal(saved.tiles.filter(tile => tile.order === 'wall').length, 8);
+  assert.equal(saved.stock.wood, 11);
   assert.equal(saved.tiles[C.home - 2 * C.W + 1].order, undefined);
   await tap(page, 'Готово');
   await tap(page, 'Стройка');
