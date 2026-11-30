@@ -279,6 +279,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   };
   await page.locator('#arrival').tap();
   await page.getByRole('heading', { name: 'Первый лагерь' }).waitFor();
+  await page.getByText('0 из 4 клеток под посевы').waitFor();
   await tap(page, 'Стены');
   assert.equal(await page.getByRole('button', { name: 'Контур стен' }).getAttribute('aria-pressed'), 'true');
   await drag({ x: 159, y: 277 }, { x: 304, y: 386 });
@@ -293,7 +294,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   await tap(page, 'Готово');
   await page.locator('#arrival').tap();
   await tap(page, /^Разметить посевы/);
-  await drag({ x: 159, y: 459 }, { x: 159, y: 495 });
+  await drag({ x: 159, y: 459 }, { x: 195, y: 495 });
   await tap(page, 'Готово');
   await page.locator('#arrival').tap();
   await tap(page, /^Складская зона/);
@@ -304,7 +305,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   assert.equal(state.tiles.filter(tile => tile.order === 'wall').length, 13);
   assert.equal(state.tiles[C.home - C.W].order, 'door');
   assert.equal(state.tiles.filter(tile => tile.type === 'sleepSpot').length, 3);
-  assert.equal(state.tiles.filter(tile => tile.order === 'field').length, 2);
+  assert.equal(state.tiles.filter(tile => tile.order === 'field').length, 4);
   assert.equal(state.tiles.filter(tile => tile.stockpile).length, 3);
   assert.equal(state.tiles[C.home].type, 'grass');
   assert.deepEqual(state.stacks.map(stack => stack.key), ['wood', 'food', 'meds']);
@@ -1383,6 +1384,7 @@ test('the material inventory opens the wildlife directory and marks a hunt, an o
   const page = await mobile(t, { state, meta });
   await tap(page, /Открыть запасы материалов/);
   await page.getByRole('heading', { name: 'Запасы материалов' }).waitFor();
+  await page.getByText(/^Запас еды · около /).waitFor();
   await page.getByText('Железная руда', { exact: true }).waitFor();
   await tap(page, 'Живность и рудники');
   await page.getByRole('button', { name: /^Заяц/ }).first().tap();

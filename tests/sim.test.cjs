@@ -44,6 +44,65 @@ function threatFixture(seed, mapVersion = 1) {
   return state;
 }
 
+test('raid pressure grows over the run and an injured colony gets a recovery day', () => {
+  function warning(mode, date, hp = 100) {
+    const meta = C.emptyMeta();
+    meta.unlocked.push('severe');
+    const state = C.create(711, meta, { mode });
+    state.tick = (date - 1) * C.DAY + 1;
+    state.pause = false;
+    state.incidents.next = 10000;
+    state.threats.next = state.tick + 1;
+    state.threats.last = 'frenzy';
+    for (const c of state.colonists) c.hp = hp;
+    assert.ok(C.advance(state, meta));
+    const threat = C.threatStatus(state);
+    for (const animal of state.animals.filter(actor => actor.threat)) animal.defeated = true;
+    state.tick = threat.until - 1;
+    assert.ok(C.advance(state, meta));
+    assert.equal(C.threatStatus(state), null);
+    return { count: threat.count, rest: state.threats.next - state.tick };
+  }
+  assert.equal(warning('gentle', 4).count, 1);
+  assert.equal(warning('valley', 4).count, 2);
+  assert.equal(warning('severe', 4).count, 3);
+  assert.equal(warning('valley', 9).count, 3);
+  const healthy = warning('valley', 16), hurt = warning('valley', 16, 38);
+  assert.equal(healthy.count, 4);
+  assert.equal(hurt.count, 1);
+  assert.equal(hurt.rest, healthy.rest + C.DAY);
+  assert.ok(warning('gentle', 4).rest > warning('severe', 4).rest);
+});
+
+test('food outlook counts meals in the reserve, tracks loose food and reflects winter rationing', () => {
+  const state = C.create(711);
+  state.stock.food = 10;
+  state.piles = [{ pos: C.home, key: 'berries', amount: 4 }, { pos: C.home + 1, key: 'meal', amount: 2 }];
+  assert.deepEqual(C.foodOutlook(state), { foodPerDay: 9, foodReserve: 12, foodDays: 12 / 9, foodLoose: 4 });
+  state.weather = 'cold';
+  assert.equal(C.foodOutlook(state).foodDays, 1);
+  assert.ok(C.setRations(state, 'light'));
+  assert.equal(C.foodOutlook(state).foodDays, 12 / 9);
+  assert.equal(C.landingPlan(state).targetFields, 4);
+});
+
+test('workers prioritize collecting loose food before wood when the next meal is at risk', () => {
+  function firstJob(reserve) {
+    const meta = C.emptyMeta(), state = C.create(711, meta);
+    const [worker, ...others] = state.colonists;
+    for (const c of others) c.dead = true;
+    worker.pos = worker.from = C.home;
+    state.stock.food = reserve;
+    state.piles = [{ pos: C.home - 1, key: 'wood', amount: 5 }, { pos: C.home + C.W + 1, key: 'berries', amount: 4 }];
+    state.pause = false;
+    assert.ok(C.advance(state, meta));
+    assert.equal(worker.task.job, 'haul');
+    return worker.task.key;
+  }
+  assert.equal(firstJob(12), 'wood');
+  assert.equal(firstJob(0), 'berries');
+});
+
 test('guard orders assign different reachable posts and preserve manual orders and carried supplies', () => {
   const state = threatFixture(711, 3), meta = C.emptyMeta();
   assert.ok(Sim.advance(state, meta));
@@ -1657,7 +1716,7 @@ test('independent wall and furniture orders clear trees and finish a bedroom', (
   }
 });
 
-test('the empty landing reaches its first night with shelter, storage and sown fields', () => {
+test('the empty landing has shelter, storage and a winter-sized growing area within two days', () => {
   for (const seed of [711, 13, 35, 72]) {
     const meta = C.emptyMeta(), s = C.create(seed, meta, { scenario: 'pioneers' });
     assert.equal(C.shelters(s), 0);
@@ -1669,12 +1728,14 @@ test('the empty landing reaches its first night with shelter, storage and sown f
     }
     queueRoomParts(s, campsites);
     assert.equal(C.shelters(s), 0);
-    assert.equal(C.queuePlacement(s, [C.home + C.W - 1, C.home + 2 * C.W], 'field'), 2);
+    const fieldsNeeded = C.landingPlan(s).targetFields;
+    const cropsByCamp = [C.home + C.W - 1, C.home + 2 * C.W, C.home + 2 * C.W - 1, C.home + 3 * C.W];
+    assert.equal(C.queuePlacement(s, cropsByCamp, 'field'), fieldsNeeded);
     const zones = s.tiles.flatMap((tile, pos) => C.distance(C.home, pos) === 4 && tile.type === 'grass' ? [pos] : []);
     assert.equal(C.queuePlacement(s, C.placementCells(s, zones, 'stockpile').slice(0, 3), 'stockpile'), 3);
     assert.equal(s.stock.wood, 32);
     s.pause = false;
-    until(s, meta, () => C.landingPlan(s).done === 3, 36);
+    until(s, meta, () => C.landingPlan(s).done === 3, C.DAY * 2);
     const fields = s.tiles.filter(tile => tile.type === 'field');
     const planted = fields.map(tile => tile.cropStart);
     until(s, meta, () => fields.some((tile, i) => tile.cropStart > planted[i]), 55);
