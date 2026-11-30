@@ -1679,6 +1679,59 @@ test('walk and work sprites mirror to the left in both graphics modes', async t 
   for (const mode of result) assert.deepEqual(mode, { left: [72], right: [], chop: [72, 69] });
 });
 
+test('sleeping settlers close their eyes and animate only after arriving at their bed', async t => {
+  const page = await mobile(t);
+  const modes = await page.evaluate(() => {
+    const C = Colony.forMap(), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1, scenario: 'pioneers' });
+    const [person] = state.colonists, bed = C.home - C.W;
+    state.colonists = [person];
+    state.animals = [];
+    const wing = bed - 1;
+    Object.assign(state.tiles[bed], { type: 'bed', rotation: 1 });
+    Object.assign(state.tiles[wing], { type: 'furniturePart', partOf: bed });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 144;
+    const view = { x: 60 - (bed % C.W) * A.T, y: 55 - Math.floor(bed / C.W) * A.T, scale: 1 };
+    const g = canvas.getContext('2d'), stroke = g.stroke.bind(g);
+    let glyphs, eyes;
+    g.stroke = (...args) => {
+      const { a, b, e, f } = g.getTransform();
+      if (['#ecf0db', '#f5dfbf'].includes(g.strokeStyle)) glyphs.push([e, f]);
+      if (g.strokeStyle === '#352c27') eyes.push([a, b]);
+      stroke(...args);
+    };
+    const paint = (mode, timestamp, reduced = false, blend = 1) => {
+      glyphs = []; eyes = [];
+      A.render(canvas, state, view, timestamp, blend, null, null, null, [], [], [], reduced, mode);
+      return { glyphs, eyes };
+    };
+    return ['pixel', 'ink'].map(mode => {
+      person.pos = person.from = bed + C.W;
+      person.task = { job: 'rest', pos: bed, path: [bed] };
+      const walking = paint(mode, 200);
+      person.pos = bed; person.task.path = [];
+      const arriving = paint(mode, 200, false, .5);
+      person.from = bed;
+      const resting = paint(mode, 200);
+      const animated = paint(mode, 650);
+      const reduced = [paint(mode, 200, true), paint(mode, 650, true)];
+      person.task = null;
+      const awake = paint(mode, 650);
+      return { walking, arriving, resting, animated, reduced, awake };
+    });
+  });
+  for (const mode of modes) {
+    for (const phase of ['walking', 'arriving', 'awake']) assert.deepEqual(mode[phase], { glyphs: [], eyes: [] });
+    assert.equal(mode.resting.eyes.length, 1);
+    assert.ok(Math.abs(mode.resting.eyes[0][0]) < .001 && mode.resting.eyes[0][1] > 0);
+    assert.equal(mode.resting.glyphs.length, 2);
+    assert.notDeepEqual(mode.resting.glyphs, mode.animated.glyphs);
+    assert.equal(mode.reduced[0].glyphs.length, 1);
+    assert.deepEqual(mode.reduced[0], mode.reduced[1]);
+  }
+});
+
 test('graphics swaps the live world and portraits without resetting the colony', async t => {
   const state = C.create(711);
   const page = await mobile(t, { state, meta: C.emptyMeta() });
