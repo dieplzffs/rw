@@ -48,6 +48,45 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('the touch speed button reaches 7×, restores it on reload and wraps to 1×', async t => {
+  const page = await mobile(t);
+  for (let speed = 1; speed < 7; speed++) await tap(page, `Скорость ${speed}×`);
+  await page.getByRole('button', { name: 'Скорость 7×' }).waitFor();
+  await page.reload();
+  assert.equal((await snapshot(page)).state.speed, 7);
+  await tap(page, 'Скорость 7×');
+  const { state } = await snapshot(page);
+  assert.equal(state.speed, 1);
+  assert.equal(state.tick, 0);
+  assert.equal(state.pause, true);
+});
+
+test('numeric speed shortcuts fast-forward the 250-cell frontier at 7×', async t => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const page = await mobile(t, { state: Sim.packState(state), meta }, true);
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, ...args) => {
+      window.frontierTick = state.tick;
+      render(canvas, state, ...args);
+    };
+  });
+  for (const [key, speed] of [['Digit4', 4], ['Digit5', 5], ['Numpad6', 6], ['Numpad7', 7]]) {
+    await page.keyboard.press(key);
+    const { state } = await snapshot(page);
+    assert.equal(state.speed, speed);
+    assert.equal(state.pause, false);
+  }
+  await page.clock.runFor(Sim.tickDuration(state) + 64);
+  assert.equal(await page.evaluate(() => window.frontierTick), 7);
+  await page.keyboard.press('Space');
+  await page.clock.runFor(500);
+  assert.equal(await page.evaluate(() => window.frontierTick), 7);
+});
+
 test('an incoming raid can be inspected on iPhone without stopping the countdown', async t => {
   const state = C.create(711);
   state.threats.next = 1;
