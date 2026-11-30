@@ -1337,6 +1337,37 @@ test('Chop Wood in Orders marks trees by touch drag and has a keyboard shortcut'
   assert.equal((await snapshot(page)).state.tiles[third].order, 'wood');
 });
 
+test('berry orders skip bare bushes, and crop growth updates while the tile is open', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const bush = C.home - C.W, bare = bush + 1, other = bush + 2, field = bush - C.W;
+  for (const pos of [bush, bare, other]) state.tiles[pos] = { type: 'grass', variant: 5 };
+  state.tiles[bare].bareUntil = 120;
+  state.tiles[field] = { type: 'field', biome: 'meadow', variant: 0, cropStart: 0, cropNeed: 200 };
+  state.animals = [];
+  state.speed = 3;
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Приказы');
+  await tap(page, 'Собирать ягоды');
+  const client = await page.context().newCDPSession(page);
+  await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 386 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 268, y: 386 }] });
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.getByText('Кусты отмечены · 2').waitFor();
+  const { tiles } = (await snapshot(page)).state;
+  assert.deepEqual([bush, bare, other].map(pos => tiles[pos].order), ['forage', undefined, 'forage']);
+  await tap(page, 'Готово');
+  await page.touchscreen.tap(231, 386);
+  assert.ok(await page.getByRole('button', { name: 'Собрать ягоды' }).isDisabled());
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(195, 350);
+  await page.getByText('Посеяно · 0%', { exact: true }).waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText(/^Появились всходы · /).waitFor();
+  await page.getByText(/^Набирает силу · /).waitFor();
+  await page.getByText('Урожай готов к сбору', { exact: true }).waitFor();
+});
+
 test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   const builder = state.colonists.find(person => person.job === 'build');

@@ -681,8 +681,69 @@ test('clearing an area removes wild plants and leaves the ground available for b
   assert.equal(state.tiles[water].type, 'water');
   assert.equal(state.tiles[crops].type, 'field');
   assert.deepEqual(state.piles.map(({ pos, key, amount }) => [pos, key, amount]).sort((a, b) => a[0] - b[0]),
-    [[tree, 'wood', 5], [bush, 'food', 3], [herbs, 'meds', 2]]);
+    [[tree, 'wood', 5], [bush, 'berries', 3], [herbs, 'meds', 2]]);
   assert.equal(C.queuePlacement(state, [tree, bush, herbs, reeds], 'wall'), 4);
+});
+
+test('berry orders gather ripe bushes into food storage and leave the plants to regrow', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  worker.pos = worker.from = C.home;
+  for (const job of Object.keys(C.workTypes)) if (job !== 'forage') C.setWorkPriority(state, worker.id, job, 0);
+  const bush = C.home - C.W, bare = bush + 1, storage = C.home - 1;
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  state.tiles[bare] = { type: 'grass', variant: 5, bareUntil: 120 };
+  state.stock.food = 45;
+  assert.equal(C.queuePlacement(state, [bush, bare, C.home], 'berryArea'), 1);
+  assert.equal(state.tiles[bush].order, 'forage');
+  assert.equal(state.tiles[bare].order, undefined);
+  assert.ok(C.setOrder(state, bush, null));
+  assert.ok(C.setOrder(state, bush, 'forage'));
+  state.pause = false;
+  until(state, meta, s => s.piles.some(pile => pile.key === 'berries'), 9);
+  assert.ok(C.berryBush(state.tiles[bush]));
+  assert.equal(C.berriesReady(state, state.tiles[bush]), false);
+  assert.equal(state.tiles[bush].order, undefined);
+  assert.equal(state.stock.food, 45);
+  assert.deepEqual(state.piles.find(pile => pile.key === 'berries'), { pos: bush, key: 'berries', amount: 3 });
+  assert.equal(C.queuePlacement(state, [storage], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, storage, 'food', false));
+  assert.ok(C.setWorkPriority(state, worker.id, 'haul', 1));
+  until(state, meta, s => C.berryStock(s) === 3, 9);
+  assert.equal(state.stock.food, 48);
+  const restored = JSON.parse(JSON.stringify(state));
+  restored.tick = restored.tiles[bush].bareUntil;
+  assert.ok(C.berriesReady(restored, restored.tiles[bush]));
+  restored.weather = 'cold';
+  assert.equal(C.berriesReady(restored, restored.tiles[bush]), false);
+});
+
+test('crops mature at weather-dependent rates and are resown after harvest', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [, farmer] = state.colonists, field = C.home - C.W;
+  for (const person of state.colonists) if (person !== farmer) person.dead = true;
+  farmer.pos = farmer.from = C.home;
+  for (const job of Object.keys(C.workTypes)) if (job !== 'farm') C.setWorkPriority(state, farmer.id, job, 0);
+  state.tiles[field].biome = 'meadow';
+  assert.ok(C.setOrder(state, field, 'field'));
+  state.pause = false;
+  until(state, meta, s => s.tiles[field].type === 'field', 10);
+  assert.deepEqual(C.cropStatus(state, state.tiles[field]), { stage: 'seeded', progress: 0, remaining: 21, soil: 'rich' });
+  const rate = {};
+  for (const weather of ['clear', 'rain', 'cold']) {
+    const branch = JSON.parse(JSON.stringify(state));
+    branch.weather = weather;
+    for (let i = 0; i < 12; i++) assert.ok(C.advance(branch, meta));
+    rate[weather] = C.cropStatus(branch, branch.tiles[field]);
+  }
+  assert.equal(rate.rain.stage, 'green');
+  assert.equal(rate.clear.stage, 'sprout');
+  assert.ok(rate.cold.progress < rate.clear.progress);
+  until(state, meta, s => C.cropStage(s, s.tiles[field]) === 'ripe', 25);
+  until(state, meta, s => C.cropStage(s, s.tiles[field]) === 'fallow', 10);
+  until(state, meta, s => C.cropStage(s, s.tiles[field]) === 'seeded', 10);
+  assert.equal(C.cropStatus(state, state.tiles[field]).remaining, 27);
 });
 
 test('chop orders mark reachable trees and work inward from the edge of a grove', () => {
@@ -1059,7 +1120,7 @@ test('friendship boosts a job only while a friend is nearby', () => {
   s.pause = false;
   const [iva, farmer] = s.colonists;
   const pos = s.tiles.findIndex(tile => tile.type === 'plot');
-  s.tiles[pos].ready = 0;
+  Object.assign(s.tiles[pos], { cropNeed: 10, cropStart: -10 });
   farmer.pos = pos;
   farmer.task = { job: 'farm', pos, path: [], work: 0 };
   iva.pos = pos + 1;
@@ -1436,8 +1497,8 @@ test('the empty landing reaches its first night with shelter, storage and sown f
     s.pause = false;
     until(s, meta, () => C.landingPlan(s).done === 3, 36);
     const fields = s.tiles.filter(tile => tile.type === 'field');
-    const firstHarvest = Math.min(...fields.map(tile => tile.ready));
-    until(s, meta, () => fields.some(tile => tile.ready > firstHarvest + 10), 55);
+    const planted = fields.map(tile => tile.cropStart);
+    until(s, meta, () => fields.some((tile, i) => tile.cropStart > planted[i]), 55);
   }
 });
 
