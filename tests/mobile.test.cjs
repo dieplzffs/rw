@@ -1452,12 +1452,22 @@ test('touch can hunt a boar, store its carcass and build a butcher table from th
   await tap(page, /^Поставить разделочный стол/);
   await page.touchscreen.tap(231, 386);
   await tap(page, 'Запустить время');
-  await page.waitForFunction(() => window.haulLabels.has('+16 мяса'), undefined, { timeout: 16000 });
+  await page.waitForFunction(() => window.haulLabels.has('+16 мяса кабана'), undefined, { timeout: 16000 });
   await tap(page, 'Пауза');
   const butchered = (await snapshot(page)).state;
   assert.equal(butchered.tiles[C.home - C.W + 1].type, 'butcherTable');
   assert.equal(C.carcassCount(butchered), 0);
-  assert.ok(butchered.piles.some(pile => pile.key === 'food' && pile.amount === 16));
+  assert.ok(butchered.piles.some(pile => pile.key === 'meat-boar' && pile.amount === 16));
+  await page.touchscreen.tap(231, 386);
+  await page.getByText('16 мяса кабана', { exact: true }).waitFor();
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(() => {
+    const { state } = JSON.parse(localStorage.getItem('amber-hollow-v1'));
+    return state.stacks.some(stack => stack.key === 'meat-boar');
+  });
+  await tap(page, 'Пауза');
+  await page.locator('#food-supplies').tap();
+  await page.getByText('Мясо кабана', { exact: true }).waitFor();
 });
 
 test('tapping a marked boar leaves combat moving and refreshes its card', async t => {

@@ -1758,12 +1758,55 @@ test('a boar carcass can be hauled to storage, recovered after reload and butche
   assert.equal(C.stackAt(resumed, yard), undefined);
   assert.equal(C.carcassCount(resumed), 1);
   const atTable = structuredClone(resumed);
-  until(atTable, meta, live => live.piles.some(pile => pile.key === 'food' && pile.amount === 16), 16);
+  until(atTable, meta, live => live.piles.some(pile => pile.key === 'meat-boar'), 16);
   assert.equal(C.carcassCount(atTable), 0);
-  assert.deepEqual(atTable.piles.find(pile => pile.key === 'food'), { pos: table, key: 'food', amount: 16 });
+  assert.deepEqual(atTable.piles.find(pile => pile.key === 'meat-boar'), { pos: table, key: 'meat-boar', amount: 16 });
   assert.equal(atTable.colonists[0].skills.cook.xp, 2);
-  until(atTable, meta, live => C.stackAt(live, yard)?.key === 'food', 14);
+  until(atTable, meta, live => C.stackAt(live, yard)?.key === 'meat-boar', 14);
   assert.ok(C.stackAt(atTable, yard).amount > 0);
+});
+
+test('meats stay in separate food stacks and the kitchen consumes stored meat', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta, { scenario: 'pioneers' });
+  const [worker, ...others] = s.colonists;
+  worker.pos = worker.from = C.home;
+  others.forEach(person => { person.dead = true; });
+  s.stacks = [];
+  s.stock.food = 4;
+  for (const key of Object.keys(C.workTypes)) {
+    if (key !== 'cook' && key !== 'haul') assert.ok(C.setWorkPriority(s, worker.id, key, 0));
+  }
+  const kitchen = C.home - C.W, storage = [C.home + 1, C.home + C.W], material = C.home - 1;
+  assert.equal(C.queuePlacement(s, storage, 'stockpile'), 2);
+  assert.ok(C.setStockpileRules(s, storage[0], 'food', false));
+  assert.equal(C.queuePlacement(s, [material], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(s, material, 'materials', true));
+  s.piles = [{ pos: kitchen, key: 'meat-deer', amount: 3 }, { pos: kitchen + 1, key: 'meat-goat', amount: 2 }];
+  s.pause = false;
+  until(s, meta, live => live.stacks.length === 2, 32);
+  assert.equal(C.stackAt(s, material), undefined);
+  assert.deepEqual(new Set(storage.map(pos => C.stackAt(s, pos)?.key)), new Set(['meat-goat', 'meat-deer']));
+  assert.deepEqual(C.meatStock(s), { 'meat-deer': 3, 'meat-goat': 2 });
+
+  const rations = structuredClone(s);
+  rations.tick = 15;
+  assert.ok(C.advance(rations, meta));
+  assert.equal(rations.stock.food, s.stock.food - 1);
+  assert.equal(Object.values(C.meatStock(rations)).reduce((sum, amount) => sum + amount, 0), 4);
+
+  const restored = JSON.parse(JSON.stringify(s));
+  C.expandSave(restored);
+  assert.deepEqual(C.meatStock(restored), C.meatStock(s));
+  restored.tiles[kitchen].type = 'kitchen';
+  const before = restored.stock.food;
+  until(restored, meta, live => C.mealCount(live) === 1, 12);
+  assert.equal(restored.stock.food, before - 1);
+  const meat = C.meatStock(restored);
+  assert.equal(Object.values(meat).reduce((sum, amount) => sum + amount, 0), 4);
+  const target = storage[0], { key, amount } = C.stackAt(restored, target);
+  assert.equal(C.queuePlacement(restored, [target], 'removeStockpile'), 1);
+  assert.deepEqual(restored.piles.find(pile => pile.pos === target), { pos: target, key, amount });
+  assert.equal(restored.stock.food, before - 1 - amount);
 });
 
 test('removing a storage zone reroutes a loaded worker to camp without losing the load', () => {
