@@ -346,6 +346,74 @@ test('a phone player places defense posts through the threat alert and can recal
   assert.equal(C.guardStatus((await snapshot(page)).state), null);
 });
 
+test('phone defense planning assigns exact saved posts and can recall one guard during an alert', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(state), [first, second, reserved] = state.colonists;
+  for (const c of state.colonists) c.pos = c.from = camp;
+  for (let y = -3; y <= 3; y++) for (let x = -4; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  assert.ok(C.setDraft(state, reserved.id, true));
+  state.threats.next = 1;
+  state.incidents.next = 1000;
+  state.speed = 2;
+  const page = await mobile(t, { state, meta });
+  await page.evaluate(cells => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      const W = Colony.forMap(state.mapVersion).W;
+      window.defensePoints = cells.map(cell => [view.x + (cell % W + .5) * ColonyArt.T * view.scale,
+        view.y + (Math.floor(cell / W) + .5) * ColonyArt.T * view.scale]);
+      render(canvas, state, view, ...args);
+    };
+  }, [camp + 1, camp - 1, camp + 2]);
+  const sheet = page.locator('#sheet');
+  const points = async index => {
+    await page.waitForFunction(() => !!window.defensePoints);
+    return page.evaluate(i => window.defensePoints[i], index);
+  };
+  const row = c => sheet.getByRole('button', { name: new RegExp('^' + c.name) });
+  await tap(page, /^Лагерь$/);
+  await tap(page, /^План обороны/);
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await row(first).tap();
+  await tap(page, 'Назначить клетку поста');
+  await page.touchscreen.tap(...await points(0));
+  await row(first).getByText('Готов выйти на пост').waitFor();
+  await row(second).tap();
+  await tap(page, 'Назначить клетку поста');
+  await page.touchscreen.tap(...await points(0));
+  await page.getByText('На этой клетке уже назначен пост.').waitFor();
+  await page.touchscreen.tap(...await points(1));
+  await row(second).getByText('Готов выйти на пост').waitFor();
+  await tap(page, /^Занимать посты автоматически/);
+  assert.equal(await sheet.getByRole('button', { name: /^Занимать посты автоматически/ }).getAttribute('aria-pressed'), 'true');
+  assert.deepEqual((await snapshot(page)).state.guardPlan.posts, [{ id: first.id, pos: camp + 1 }, { id: second.id, pos: camp - 1 }]);
+
+  await tap(page, 'Показать посты на карте');
+  await page.touchscreen.tap(195, 422);
+  await sheet.getByRole('heading', { name: first.name + ' · Пост обороны' }).waitFor();
+  await tap(page, 'Назад к плану обороны');
+  await tap(page, /^Поставить плетёные заслоны/);
+  await page.touchscreen.tap(...await points(2));
+  assert.equal((await snapshot(page)).state.tiles[camp + 2].order, 'barricade');
+  await page.reload();
+  await tap(page, /^Лагерь$/);
+  await tap(page, /^План обороны/);
+  await page.locator('#play').evaluate(button => button.click());
+  await row(first).getByText('На посту', { exact: true }).waitFor();
+  await row(second).getByText('На посту', { exact: true }).waitFor();
+  await row(first).tap();
+  await tap(page, 'Отозвать с позиции');
+  const current = (await snapshot(page)).state;
+  assert.equal(current.pause, false);
+  assert.equal(current.colonists[0].task, null);
+  assert.equal(current.colonists[1].task.job, 'guard');
+  assert.equal(current.colonists[2].drafted, true);
+  assert.equal(current.guardPlan.posts.length, 2);
+  await tap(page, 'Отправить на пост');
+  await sheet.getByText('На посту', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.colonists[1].task.pos, camp - 1);
+});
+
 test('the raid alert leads to a door under attack and its forced-open time survives reload', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const camp = C.home, door = camp + 2, outside = door + 1;
@@ -1605,7 +1673,7 @@ test('construction categories show separate room parts and hide ready-made build
   const page = await mobile(t);
   await tap(page, 'Стройка');
   const tools = page.locator('#build-tools');
-  assert.deepEqual((await tools.getByRole('button').all()).length, 10);
+  assert.equal((await tools.getByRole('button').all()).length, 11);
   const names = [];
   for (const group of ['Конструкции', 'Мебель', 'Хозяйство', 'Зоны', 'Приказы']) {
     await tap(page, group);
@@ -1613,7 +1681,7 @@ test('construction categories show separate room parts and hide ready-made build
   }
   for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Кровать', 'Спальное место', 'Складская полка',
     'Больничная кровать', 'Кухонный стол', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
-    'Метка загона']) assert.ok(names.includes(name), name);
+    'Метка загона', 'Плетёный заслон']) assert.ok(names.includes(name), name);
   assert.equal(names.some(name => /Хижина|Амбар|Лазарет|4×4/.test(name)), false);
 });
 

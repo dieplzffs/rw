@@ -479,6 +479,142 @@ test('guard orders assign different reachable posts and preserve manual orders a
   assert.ok(restored.colonists[0].drafted);
 });
 
+test('named defense posts survive a compact frontier save and deploy only their available defenders', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state);
+  const [shield, slinger, manual] = state.colonists;
+  for (let y = -4; y <= 4; y++) for (let x = -4; x <= 8; x++) state.tiles[camp + y * W + x] = { type: 'grass', variant: 0 };
+  for (const c of state.colonists) c.pos = c.from = camp;
+  shield.gear = 'buckler';
+  slinger.gear = 'sling';
+  assert.ok(engine.setGuardPost(state, shield.id, camp + 1));
+  assert.equal(engine.setGuardPost(state, slinger.id, camp + 1), false);
+  assert.ok(engine.setGuardPost(state, slinger.id, camp));
+  assert.ok(engine.setGuardPost(state, manual.id, camp - 2));
+  assert.ok(engine.setDraft(state, manual.id, true));
+  manual.pos = manual.from = camp - 3;
+  const lane = engine.plannedSlingCells(state, slinger.id);
+  assert.ok(lane.includes(camp + 2 * W));
+  assert.ok(!lane.includes(camp + 3), 'the allied front post blocks a straight shot');
+  assert.equal(engine.deployGuardPlan(state), 0);
+  assert.ok(engine.setGuardPlanAuto(state, true));
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(restored);
+  assert.deepEqual(restored.guardPlan, state.guardPlan);
+  restored.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 25, count: 1, pos: camp + 7, stolen: 0 };
+  restored.animals = [{ id: 1601, kind: 'raider', pos: camp + 7, from: camp + 7, origin: camp + 7, threat: true, behavior: 'waiting' }];
+  restored.pause = false;
+  restored.incidents.next = 10000;
+  assert.ok(engine.advance(restored, meta));
+  const [savedShield, savedSlinger, savedManual] = restored.colonists;
+  assert.equal(savedShield.task.pos, camp + 1);
+  assert.equal(savedSlinger.task.pos, camp);
+  assert.equal(savedManual.task, null);
+  assert.ok(savedManual.drafted);
+  assert.ok(restored.threats.active.planDispatched);
+  assert.ok(engine.recallGuardPost(restored, savedShield.id));
+  assert.ok(engine.advance(restored, meta));
+  assert.notEqual(savedShield.task?.job, 'guard');
+  assert.equal(savedSlinger.task.job, 'guard');
+  const holdOrder = savedSlinger.task;
+  assert.equal(engine.deployGuardPlan(restored, savedShield.id), 1);
+  assert.equal(savedSlinger.task, holdOrder);
+  assert.equal(engine.releaseGuard(restored), 2);
+  assert.ok(engine.advance(restored, meta));
+  assert.equal(engine.guardStatus(restored), null);
+  assert.equal(engine.guardPlanPosts(restored).length, 3);
+  assert.equal(engine.deployGuardPlan(restored), 2);
+});
+
+test('a defender reroutes to their named post when a route changes and removing the post recalls only them', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let y = -3; y <= 3; y++) for (let x = -4; x <= 8; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [front, reserve, extra] = state.colonists;
+  for (const c of state.colonists) c.pos = c.from = camp;
+  assert.ok(C.setDraft(state, extra.id, true));
+  assert.ok(C.setGuardPost(state, reserve.id, camp + C.W));
+  assert.ok(C.setGuardPost(state, front.id, camp + 3));
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 28, count: 1, pos: camp + 8, stolen: 0 };
+  state.animals = [{ id: 1610, kind: 'raider', pos: camp + 8, from: camp + 8, origin: camp + 8, threat: true, behavior: 'waiting' }];
+  state.incidents.next = 10000;
+  assert.equal(C.deployGuardPlan(state), 2);
+  assert.equal(front.task.path[0], camp + 1);
+  state.tiles[camp + 1].type = 'wall';
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.notEqual(front.pos, camp + 1);
+  assert.ok(!front.task.path.includes(camp + 1));
+  for (let i = 0; i < 8 && front.pos !== camp + 3; i++) assert.ok(C.advance(state, meta));
+  assert.equal(front.pos, camp + 3);
+  assert.equal(C.guardPlanEntry(state, front).status, 'ready');
+  assert.ok(C.removeGuardPost(state, front.id));
+  assert.equal(front.task, null);
+  assert.equal(reserve.task.job, 'guard');
+  assert.equal(C.guardPlanPosts(state).length, 1);
+});
+
+test('an automatic defense plan leaves an assigned rescuer with their casualty', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let y = -2; y <= 2; y++) for (let x = -3; x <= 8; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [patient, medic, fighter] = state.colonists;
+  patient.pos = patient.from = camp - 2;
+  patient.hp = 20;
+  patient.casualty = { deadline: 24 };
+  medic.pos = medic.from = camp;
+  fighter.pos = fighter.from = camp + 1;
+  C.setWorkPriority(state, medic.id, 'heal', 1);
+  C.setWorkPriority(state, fighter.id, 'heal', 0);
+  assert.ok(C.setGuardPost(state, medic.id, camp + 2));
+  assert.ok(C.setGuardPost(state, fighter.id, camp + 3));
+  assert.ok(C.setGuardPlanAuto(state, true));
+  const pos = camp + 8;
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 28, count: 1, pos, stolen: 0 };
+  state.animals = [{ id: 1611, kind: 'raider', pos, from: pos, origin: pos, threat: true, behavior: 'waiting' }];
+  state.pause = false;
+  state.incidents.next = 10000;
+  assert.ok(C.advance(state, meta));
+  assert.equal(medic.task.job, 'rescue');
+  assert.equal(medic.task.patient, patient.id);
+  assert.equal(fighter.task.job, 'guard');
+  assert.equal(fighter.task.pos, camp + 3);
+});
+
+test('a hand-built barricade keeps the route open but a raider crosses only after the saved delay', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), hurdle = camp + 4;
+  for (let y = -2; y <= 2; y++) for (let x = -2; x <= 7; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [builder, ...crew] = state.colonists;
+  builder.pos = builder.from = camp + 1;
+  for (const c of crew) { c.pos = c.from = camp; assert.ok(C.setDraft(state, c.id, true)); }
+  state.stock.wood = 80;
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  C.setWorkPriority(state, builder.id, 'build', 1);
+  assert.ok(C.setOrder(state, hurdle, 'barricade'));
+  for (let i = 0; i < 18 && state.tiles[hurdle].type !== 'barricade'; i++) assert.ok(C.advance(state, meta));
+  assert.equal(state.tiles[hurdle].type, 'barricade');
+  assert.deepEqual(C.findPath(state, hurdle - 1, hurdle + 1), [hurdle, hurdle + 1]);
+  assert.equal(C.setGuardPost(state, builder.id, hurdle), false);
+  assert.ok(C.setDraft(state, builder.id, true));
+  builder.pos = builder.from = camp + 1;
+  state.stacks = [];
+  const pos = hurdle + 1;
+  state.animals = [{ id: 1604 + (state.tick + 1) % 2, kind: 'raider', pos, from: pos, origin: pos, threat: true, behavior: 'raiding' }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'attack', until: state.tick + 35, count: 1, pos, stolen: 0 };
+  assert.ok(C.advance(state, meta));
+  assert.equal(state.animals[0].pos, pos);
+  assert.equal(state.animals[0].behavior, 'crossing');
+  assert.ok(C.takeEffects(state).some(e => e.kind === 'barricade' && e.pos === hurdle));
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(restored);
+  assert.ok(C.advance(restored, meta));
+  assert.equal(restored.animals[0].pos, pos);
+  assert.ok(C.advance(restored, meta));
+  assert.equal(restored.animals[0].pos, hurdle);
+  assert.equal(restored.animals[0].crossing, undefined);
+});
+
 test('mixed defenses put the shield on the approach and leave firing lanes for the slinger', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta), center = C.home;
   for (let row = -5; row <= 5; row++) for (let col = -4; col <= 10; col++) {
