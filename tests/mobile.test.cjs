@@ -314,6 +314,8 @@ test('the raid alert leads to a door under attack and its forced-open time survi
   assert.ok(forced > state.tick);
   await page.reload();
   await page.touchscreen.tap(268, 422);
+  if (await page.locator('#sheet').getAttribute('data-panel') === 'animal') await page.touchscreen.tap(268, 422);
+  assert.equal(await page.locator('#sheet').getAttribute('data-panel'), 'tile');
   await page.getByText(/^Взломана · ещё /).waitFor();
   assert.equal((await snapshot(page)).state.tiles[door].raidOpenUntil, forced);
 });
