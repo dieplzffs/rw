@@ -110,7 +110,7 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   await tap(page, /^Кровать$/);
   const map = await page.locator('#world').boundingBox();
   await page.touchscreen.tap(map.x + map.width / 2, map.y + map.height / 2 - 23);
-  await page.getByText('Кровать · Добавлено в очередь').waitFor();
+  await page.getByText('Кровать · 1 × 2 · Добавлено в очередь').waitFor();
   assert.ok((await snapshot(page)).state.tiles.some(t => t.order === 'bed'));
   await tap(page, 'Готово');
 
@@ -174,7 +174,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   await page.getByRole('heading', { name: 'Первый лагерь' }).waitFor();
   await tap(page, 'Стены');
   assert.equal(await page.getByRole('button', { name: 'Контур стен' }).getAttribute('aria-pressed'), 'true');
-  await drag({ x: 159, y: 277 }, { x: 268, y: 386 });
+  await drag({ x: 159, y: 277 }, { x: 304, y: 386 });
   await tap(page, 'Готово');
   await page.locator('#arrival').tap();
   await tap(page, 'Дверь');
@@ -182,7 +182,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   await tap(page, 'Готово');
   await page.locator('#arrival').tap();
   await tap(page, 'Спальные места');
-  for (const [x, y] of [[195, 313], [231, 313], [195, 350]]) await page.touchscreen.tap(x, y);
+  for (const x of [195, 231, 268]) await page.touchscreen.tap(x, 313);
   await tap(page, 'Готово');
   await page.locator('#arrival').tap();
   await tap(page, /^Разметить посевы/);
@@ -194,7 +194,7 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   await tap(page, 'Готово');
   const { state } = await snapshot(page);
   assert.equal(state.scenario, 'pioneers');
-  assert.equal(state.tiles.filter(tile => tile.order === 'wall').length, 11);
+  assert.equal(state.tiles.filter(tile => tile.order === 'wall').length, 13);
   assert.equal(state.tiles[C.home - C.W].order, 'door');
   assert.equal(state.tiles.filter(tile => tile.type === 'sleepSpot').length, 3);
   assert.equal(state.tiles.filter(tile => tile.order === 'field').length, 2);
@@ -398,19 +398,19 @@ test('desktop Build Copy preserves shape, lets the player rotate, and queues cop
   await page.mouse.click(550, 337);
   await page.getByRole('button', { name: /^Построить копию/ }).waitFor();
   await press('KeyB');
-  await page.getByText(/Стол с лавкой · 90° · копия/).waitFor();
+  await page.getByText(/Стол с лавкой · 2 × 1 · 90° · копия/).waitFor();
   await page.mouse.move(497, 337);
   await page.mouse.down({ button: 'middle' });
   await page.mouse.move(500, 337);
   await page.mouse.up({ button: 'middle' });
-  await page.getByText(/Стол с лавкой · 90° · копия/).waitFor();
+  await page.getByText(/Стол с лавкой · 2 × 1 · 90° · копия/).waitFor();
   assert.equal((await snapshot(page)).state.tiles[first].order, undefined);
   await press('Home');
   await page.mouse.click(497, 337);
   await press('KeyE');
-  await page.getByText(/Стол с лавкой · 180° · копия/).waitFor();
+  await page.getByText(/Стол с лавкой · 1 × 2 · 180° · копия/).waitFor();
   await page.mouse.click(603, 337, { button: 'middle' });
-  await page.getByText(/Стол с лавкой · 270° · копия/).waitFor();
+  await page.getByText(/Стол с лавкой · 2 × 1 · 270° · копия/).waitFor();
   await page.mouse.click(603, 337);
   await page.mouse.click(603, 337, { button: 'right' });
 
@@ -508,16 +508,17 @@ test('desktop box selection and shift click can give an entire squad a move orde
 
 test('a phone player can copy a built bed and rotate it without a keyboard', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
-  const source = C.home - C.W, next = source + 1;
+  const source = C.home - C.W, next = source - 1;
   state.tiles[source].type = 'bed';
   const page = await mobile(t, { state, meta });
   await page.touchscreen.tap(195, 386);
   await tap(page, /^Построить копию/);
   await tap(page, 'Повернуть');
-  await page.touchscreen.tap(231, 386);
+  await page.touchscreen.tap(159, 386);
   const saved = (await snapshot(page)).state;
   assert.equal(saved.tiles[next].order, 'bed');
   assert.equal(saved.tiles[next].orderRotation, 1);
+  assert.equal(saved.tiles[next - 1].partOf, next);
 });
 
 test('keyboard construction controls cancel orders and back out of tools', async t => {
