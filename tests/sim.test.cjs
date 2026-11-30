@@ -278,6 +278,33 @@ test('guard orders assign different reachable posts and preserve manual orders a
   assert.ok(restored.colonists[0].drafted);
 });
 
+test('mixed defenses put the shield on the approach and leave firing lanes for the slinger', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), center = C.home;
+  for (let row = -5; row <= 5; row++) for (let col = -4; col <= 10; col++) {
+    state.tiles[center + row * C.W + col] = { type: 'grass', variant: 0 };
+  }
+  const [shield, pike, shooter] = state.colonists;
+  for (const person of state.colonists) person.pos = person.from = center;
+  shield.gear = 'buckler'; pike.gear = 'pike'; shooter.gear = 'sling';
+  const pos = center + 8;
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 18, count: 1, pos, stolen: 0 };
+  state.animals = [{ id: 1001, kind: 'raider', pos, from: pos, origin: pos, threat: true, behavior: 'waiting' }];
+  assert.equal(C.orderGuard(state, center), 3);
+  assert.equal(shield.task.pos, center + 1);
+  assert.notEqual(Math.floor(shooter.task.pos / C.W), Math.floor(center / C.W));
+  assert.equal(new Set(state.colonists.map(person => person.task.pos)).size, 3);
+  for (const person of state.colonists) person.pos = person.task.pos;
+  assert.ok(C.slingCells(state, shooter).some(cell => cell % C.W === (center + 4) % C.W));
+  state.incidents.next = 10000;
+  state.pause = false;
+  let fired = false;
+  for (let i = 0; i < 40 && !fired; i++) {
+    assert.ok(C.advance(state, meta));
+    fired = C.takeEffects(state).some(event => event.sling && event.attacker === shooter.id);
+  }
+  assert.ok(fired);
+});
+
 test('guard posts hold through a real attack and the order clears when the threat passes', () => {
   const state = threatFixture(42), meta = C.emptyMeta();
   state.stock.food = 100;
@@ -365,6 +392,42 @@ test('raiders steal from a real stack, retreat with the amount and leave no hunt
   assert.ok(state.log.some(entry => entry.text.includes('припасы (4)')));
   assert.equal(state.animals.some(actor => actor.kind === 'raider'), false);
   assert.equal(state.piles.some(pile => pile.key === 'carcass-raider'), false);
+});
+
+test('raiders telegraph a breach and temporarily open a closed door through a compact reload', () => {
+  const engine = Sim.forMap(3), meta = engine.emptyMeta();
+  let state = engine.create(42, meta, { scenario: 'pioneers' });
+  const camp = state.camp, door = camp + 2, outside = door + 1, { W } = engine;
+  for (let y = -4; y <= 4; y++) for (let x = -4; x <= 5; x++) {
+    const pos = camp + y * W + x, wall = Math.max(Math.abs(x), Math.abs(y)) === 2;
+    state.tiles[pos] = { type: pos === door ? 'door' : wall ? 'wall' : 'grass', variant: 0 };
+  }
+  for (const c of state.colonists) {
+    c.pos = c.from = camp;
+    assert.ok(engine.setDraft(state, c.id, true));
+  }
+  state.stacks = [{ pos: camp, key: 'food', amount: 8 }];
+  state.stock.food = 50;
+  state.animals = [{ id: 1020, kind: 'raider', pos: outside, from: outside, origin: outside, threat: true, behavior: 'raiding' }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', pos: outside, until: 55, count: 1, phase: 'attack', stolen: 0 };
+  state.incidents.next = 10000;
+  state.pause = false;
+  assert.ok(engine.advance(state, meta));
+  assert.deepEqual(engine.threatStatus(state).breach, { pos: door, progress: 1, required: 3, nextAt: 4 });
+  assert.ok(!state.tiles[door].doorOpen);
+  state = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  Sim.expandSave(state);
+  assert.equal(engine.threatStatus(state).breach.progress, 1);
+  until(state, meta, s => s.tiles[door].doorOpen, 15);
+  assert.equal(state.tiles[door].type, 'door');
+  assert.equal(state.tiles[door].raidOpenUntil, state.tick + 9);
+  assert.equal(engine.threatStatus(state).breach, undefined);
+  const raider = state.animals.find(animal => animal.kind === 'raider');
+  until(state, meta, () => raider.pos === door, 4);
+  state.threats.active.phase = 'retreat';
+  raider.pos = raider.from = outside;
+  until(state, meta, s => !s.tiles[door].doorOpen, 15);
+  assert.equal(state.tiles[door].raidOpenUntil, undefined);
 });
 
 test('a roaming pack reaches defenders, inflicts injuries and leaves animal carcasses when repelled', () => {
@@ -1737,6 +1800,104 @@ test('pikes reach two straight cells along clear ground and bucklers recharge be
     assert.equal(impact.label, (shield ? 'Щит · ' : '') + '−' + (shield ? Math.ceil(C.species.wolf.damage / 2) : C.species.wolf.damage));
   }
   assert.equal(fighter.shieldReadyAt, 17);
+});
+
+test('a slinger needs a clear lane, keeps cooldown after losing sight, and can reposition under orders', () => {
+  const meta = C.emptyMeta();
+  function duel(terrain = 'grass', allyBetween = false, drafted = true) {
+    const state = C.create(711, meta), [shooter, ally, third] = state.colonists;
+    const pos = C.home, target = pos + 5;
+    for (let y = -3; y <= 3; y++) for (let x = -3; x <= 8; x++) {
+      state.tiles[pos + y * C.W + x] = { type: 'grass', variant: 0 };
+    }
+    state.tiles[pos + 2] = { type: terrain, variant: 0 };
+    third.dead = true;
+    ally.dead = !allyBetween;
+    ally.pos = ally.from = pos + 2;
+    if (allyBetween) C.setDraft(state, ally.id, true);
+    shooter.pos = shooter.from = pos;
+    shooter.gear = 'sling';
+    shooter.perks.push('breakStride');
+    if (drafted) C.setDraft(state, shooter.id, true);
+    const wolf = { id: 42, kind: 'wolf', pos: target, from: target, origin: target + 15, hp: 60 };
+    state.animals = [wolf];
+    state.threats.next = state.incidents.next = 10000;
+    state.pause = false;
+    return { state, shooter, wolf, pos };
+  }
+  for (const [terrain, ally] of [['wall', false], ['door', false], ['grass', true]]) {
+    const { state, shooter, wolf } = duel(terrain, ally);
+    assert.ok(!C.slingCells(state, shooter).includes(wolf.pos));
+    for (let step = 0; step < 4; step++) assert.ok(C.advance(state, meta));
+    assert.equal(wolf.hp, 60, terrain + (ally ? ' with ally' : ''));
+  }
+  const { state, shooter, wolf, pos } = duel('fence');
+  assert.ok(C.slingCells(state, shooter).includes(wolf.pos));
+  assert.ok(!C.slingCells(state, shooter).includes(pos + 6));
+  assert.ok(C.advance(state, meta));
+  assert.ok(C.takeEffects(state).some(event => event.kind === 'windup'));
+  assert.ok(C.advance(state, meta));
+  assert.equal(wolf.hp, 60);
+  assert.ok(C.advance(state, meta));
+  assert.equal(wolf.hp, 56);
+  assert.ok(C.takeEffects(state).some(event => event.sling && event.staggers && event.label === 'Сбит шаг · −4'));
+  assert.equal(shooter.slingReadyAt, 8);
+  state.tiles[pos + 2].type = 'wall';
+  assert.ok(C.advance(state, meta));
+  assert.equal(wolf.behavior, 'staggered');
+  assert.equal(shooter.defense, undefined);
+  state.tiles[pos + 2].type = 'grass';
+  for (let step = 0; step < 3; step++) assert.ok(C.advance(state, meta));
+  assert.equal(wolf.hp, 56);
+  assert.ok(C.advance(state, meta));
+  assert.equal(wolf.hp, 52);
+  assert.ok(C.takeEffects(state).some(event => event.sling && !event.staggers));
+  assert.ok(C.orderMove(state, shooter.id, pos - C.W));
+  assert.ok(C.advance(state, meta));
+  assert.equal(shooter.pos, pos - C.W);
+  const standing = duel('grass', false, false);
+  for (let step = 0; step < 4; step++) assert.ok(C.advance(standing.state, meta));
+  assert.equal(standing.wolf.hp, 60);
+
+  const crowd = duel(), rival = { id: 43, kind: 'wolf', pos: crowd.pos + C.W + 4, origin: crowd.pos + C.W + 19, hp: 60 };
+  rival.from = rival.pos;
+  crowd.state.animals.push(rival);
+  assert.ok(C.advance(crowd.state, meta));
+  assert.equal(crowd.shooter.defense.target, crowd.wolf.id);
+  rival.pos--;
+  for (let step = 0; step < 2; step++) assert.ok(C.advance(crowd.state, meta));
+  assert.equal(crowd.wolf.hp, 56);
+  assert.equal(rival.hp, 60);
+});
+
+test('an unlocked shield perk spends the protector’s block on a neighboring ally', () => {
+  const meta = C.emptyMeta();
+  meta.embers = 5;
+  assert.ok(C.unlock(meta, 'interpose'));
+  assert.equal(meta.embers, 2);
+  const state = C.create(711, meta), [victim, protector, third] = state.colonists;
+  third.dead = true;
+  victim.pos = victim.from = C.home;
+  protector.pos = protector.from = C.home - 1;
+  protector.gear = 'buckler';
+  protector.perks.push('interpose');
+  C.setDraft(state, victim.id, true);
+  C.setDraft(state, protector.id, true);
+  const pos = C.home + 1;
+  for (const cell of [pos, victim.pos, protector.pos]) state.tiles[cell].type = 'grass';
+  const wolf = { id: 42, kind: 'wolf', pos, from: pos, origin: pos, hp: 60, victim: victim.id, biteAt: 1 };
+  state.animals = [wolf];
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  const first = C.takeEffects(state).find(event => event.kind === 'counter');
+  assert.equal(first.label, 'Прикрытие · −4');
+  assert.equal(first.protector, protector.pos);
+  assert.equal(protector.shieldReadyAt, 9);
+  assert.equal(victim.shieldReadyAt, undefined);
+  wolf.biteAt = 2;
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.takeEffects(state).find(event => event.kind === 'counter').label, '−8');
 });
 
 test('landmarks can be restored into an old save without changing terrain or RNG', () => {

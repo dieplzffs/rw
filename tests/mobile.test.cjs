@@ -283,6 +283,41 @@ test('a phone player places defense posts through the threat alert and can recal
   assert.equal(C.guardStatus((await snapshot(page)).state), null);
 });
 
+test('the raid alert leads to a door under attack and its forced-open time survives reload', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.home, door = camp + 2, outside = door + 1;
+  for (let y = -4; y <= 4; y++) for (let x = -4; x <= 6; x++) {
+    const pos = camp + y * C.W + x, wall = Math.max(Math.abs(x), Math.abs(y)) === 2;
+    state.tiles[pos] = { type: pos === door ? 'door' : wall ? 'wall' : 'grass', variant: 0 };
+  }
+  for (const c of state.colonists) {
+    c.pos = c.from = camp;
+    C.setDraft(state, c.id, true);
+  }
+  state.stacks = [{ pos: camp, key: 'food', amount: 8 }];
+  state.stock.food = 50;
+  state.animals = [{ id: 1020, kind: 'raider', name: 'Седой', pos: outside, from: outside, origin: outside, threat: true,
+    behavior: 'raiding', appearance: state.colonists[0].appearance, color: '#914d4b' }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', pos: outside, until: 55, count: 1, phase: 'attack', stolen: 0 };
+  state.incidents.next = 10000;
+  state.pause = false;
+  state.speed = 3;
+  assert.ok(C.advance(state, meta));
+  const page = await mobile(t, { state, meta });
+  await page.locator('#threat-alert').tap();
+  await tap(page, /^Показать вход под атакой/);
+  await page.getByText('Под атакой · 1 из 3 ударов', { exact: true }).waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText(/^Взломана · ещё /).waitFor();
+  await tap(page, 'Пауза');
+  const forced = (await snapshot(page)).state.tiles[door].raidOpenUntil;
+  assert.ok(forced > state.tick);
+  await page.reload();
+  await page.touchscreen.tap(268, 422);
+  await page.getByText(/^Взломана · ещё /).waitFor();
+  assert.equal((await snapshot(page)).state.tiles[door].raidOpenUntil, forced);
+});
+
 test('a fresh install generates and saves its own map before the first move', async t => {
   const first = await mobile(t, null), second = await mobile(t, null);
   const packed = page => page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);
@@ -400,6 +435,43 @@ test('a phone player can build a gear bench, equip a settler and leave the shiel
   const wearer = saved.colonists.find(person => person.id === recipient.id);
   assert.equal(wearer.gear, undefined);
   assert.equal(saved.piles.find(pile => pile.key === 'gear-buckler').amount, 1);
+});
+
+test('a phone player orders a sling and sees its firing lanes when drafting the wearer', { timeout: 35000 }, async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [wearer, craftsman] = state.colonists;
+  Object.assign(state.stock, { wood: 48, stone: 10, food: 75 });
+  state.animals = [];
+  state.speed = 7;
+  state.threats.next = state.incidents.next = 10000;
+  for (let y = -6; y <= 6; y++) for (let x = -6; x <= 6; x++) {
+    state.tiles[C.home + y * C.W + x] = { type: 'grass', variant: 0 };
+  }
+  assert.ok(C.setOrder(state, C.home - 3 * C.W - 1, 'gearBench'));
+  C.setWorkPriority(state, craftsman.id, 'craft', 1);
+  const page = await mobile(t, { state, meta });
+  await page.locator(`.person[data-person="${wearer.id}"]`).tap();
+  await tap(page, /^Снаряжение Нет надетого снаряжения$/);
+  await tap(page, /^Дозорная праща /);
+  await page.getByText('Дозорная праща · Нужен верстак снаряжения', { exact: true }).waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText('Надето · Дозорная праща', { exact: true }).waitFor({ timeout: 16000 });
+  await tap(page, 'Пауза');
+  assert.equal((await snapshot(page)).state.colonists[0].gear, 'sling');
+  await tap(page, 'Закрыть');
+  await page.locator(`.person[data-person="${wearer.id}"]`).tap();
+  await page.evaluate(() => {
+    const ctx = document.querySelector('#world').getContext('2d'), ellipse = ctx.ellipse.bind(ctx);
+    window.firingDots = new Set();
+    ctx.ellipse = (x, y, rx, ry, ...rest) => {
+      if (rx === 1.9 && ry === 1.9) window.firingDots.add(x + ',' + y);
+      ellipse(x, y, rx, ry, ...rest);
+    };
+  });
+  await tap(page, 'Боевой режим');
+  assert.ok((await snapshot(page)).state.colonists[0].drafted);
+  await page.getByText(/точки на карте показывают свободную линию броска/).waitFor();
+  await page.waitForFunction(() => window.firingDots.size > 5);
 });
 
 test('a phone player strips a deceased settler, digs a grave and finds it after reload', { timeout: 35000 }, async t => {
