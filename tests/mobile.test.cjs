@@ -48,6 +48,57 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('build previews, blueprints and selection outlines cover every cell of rotated buildings', async t => {
+  const page = await mobile(t);
+  const issues = await page.evaluate(() => {
+    const engine = Colony.forMap(1), { T, render } = ColonyArt;
+    const base = engine.create(711, engine.emptyMeta(), { mapVersion: 1, scenario: 'pioneers' });
+    const anchor = engine.campPosition(base);
+    for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) {
+      base.tiles[anchor + y * engine.W + x] = { type: 'grass', variant: 0 };
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 280;
+    canvas.height = 280;
+    const view = { width: 280, height: 280, scale: 1, ratio: 1,
+      x: 140 - (anchor % engine.W + .5) * T, y: 140 - (Math.floor(anchor / engine.W) + .5) * T };
+    const expected = { sleepSpot: [1, 2], bed: [1, 2], hospitalBed: [1, 2], table: [1, 2], shelf: [2, 1],
+      kitchen: [2, 1], butcherTable: [3, 1], stonecutter: [3, 1], smelter: [3, 1] };
+    const issues = [], strokes = [];
+    const original = CanvasRenderingContext2D.prototype.strokeRect;
+    CanvasRenderingContext2D.prototype.strokeRect = function (x, y, width, height) {
+      strokes.push([this.strokeStyle, x, y, width, height]);
+      original.call(this, x, y, width, height);
+    };
+    try {
+      for (const [type, size] of Object.entries(expected)) for (const turn of [0, 1, 2, 3]) {
+        const state = structuredClone(base);
+        const [cols, rows] = turn % 2 ? [...size].reverse() : size;
+        const planned = engine.buildingFootprint(anchor, type, turn);
+        const left = Math.min(...planned.map(pos => pos % engine.W)) * T + .5;
+        const top = Math.min(...planned.map(pos => Math.floor(pos / engine.W))) * T + .5;
+        const covers = color => strokes.some(([ink, x, y, width, height]) =>
+          ink === color && x === left && y === top && width === cols * T - 1 && height === rows * T - 1);
+        strokes.length = 0;
+        render(canvas, state, view, 0, 1, null, null, type, [anchor], [anchor], [], true, 'pixel', { rotation: turn });
+        if (!covers('#d9ffe3')) issues.push([type, turn, 'preview']);
+        if (!engine.setOrder(state, anchor, type, turn)) { issues.push([type, turn, 'placement']); continue; }
+        const cells = engine.buildingCells(state, anchor);
+        if (cells.length !== cols * rows) issues.push([type, turn, 'reserved cells']);
+        ColonyArt.invalidateTerrain();
+        strokes.length = 0;
+        render(canvas, state, view, 0, 1, null, cells.at(-1), null, [], [], [], true);
+        if (type !== 'sleepSpot' && !covers('#b2e5cd')) issues.push([type, turn, 'blueprint']);
+        if (!covers('#e7bd88')) issues.push([type, turn, 'selection from far end']);
+      }
+    } finally {
+      CanvasRenderingContext2D.prototype.strokeRect = original;
+    }
+    return issues;
+  });
+  assert.deepEqual(issues, []);
+});
+
 test('a phone player sees shelter and can persist or cancel a recuperation order', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), patient = state.colonists[0];
   const start = C.home - C.W * 4 - 1;
