@@ -48,6 +48,112 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('a phone player opens the field forecast and changes the next crop without replacing the current one', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), field = camp + 3;
+  for (let x = 0; x <= 4; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  assert.equal(C.queuePlacement(state, [field, field + 1], 'field'), 2);
+  assert.ok(C.setFieldCrop(state, field, 'greens'));
+  const [grower, ...others] = state.colonists;
+  grower.pos = grower.from = camp + 2;
+  state.animals = [];
+  state.incidents.next = state.threats.next = 10000;
+  for (const work of Object.keys(C.workTypes)) C.setWorkPriority(state, grower.id, work, work === 'farm' ? 1 : 0);
+  others.forEach(person => C.setDraft(state, person.id, true));
+  state.pause = false;
+  for (let i = 0; i < 10 && !state.tiles[field].cropNeed; i++) assert.ok(C.advance(state, meta));
+  assert.equal(C.plantedCrop(state.tiles[field]), 'greens');
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await page.locator('#materials').tap();
+  await tap(page, /^Посевы/);
+  await sheet.getByRole('button', { name: /Поле 1.*Зелень.*до ближайшего сбора/ }).tap();
+  await sheet.getByText('Следующий посев · Зелень', { exact: true }).tap();
+  await sheet.getByRole('button', { name: /^Корнеплоды/ }).tap();
+  await sheet.getByText('Следующий посев · Корнеплоды', { exact: true }).waitFor();
+  await sheet.getByText(/^Зелень · Обычная почва/).waitFor();
+  const saved = (await snapshot(page)).state;
+  assert.equal(C.fieldCrop(saved.tiles[field + 1]), 'roots');
+  assert.equal(C.plantedCrop(saved.tiles[field]), 'greens');
+});
+
+test('the phone defense plan sends civilians to a marked indoor shelter while a guard holds a post', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const cell = (x, y) => camp + x + y * C.W;
+  for (let y = -4; y <= 2; y++) for (let x = -2; x <= 10; x++) state.tiles[cell(x,y)] = { type: 'grass', variant: 0 };
+  for (let y = -4; y <= -1; y++) for (let x = -1; x <= 3; x++) {
+    if (y === -1 && x === 0) state.tiles[cell(x,y)].type = 'door';
+    else if (x === -1 || x === 3 || y === -4 || y === -1) state.tiles[cell(x,y)].type = 'wall';
+  }
+  const [guard, ...civilians] = state.colonists;
+  guard.pos = guard.from = camp + 1;
+  civilians.forEach((person, i) => { person.pos = person.from = camp - i; });
+  assert.ok(C.setGuardPost(state, guard.id, camp + 1));
+  assert.ok(C.setGuardPlanAuto(state, true));
+  const hostile = camp + 9;
+  state.animals = [{ id: 1500, kind: 'raider', pos: hostile, from: hostile, origin: hostile, threat: true, behavior: 'waiting' }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 14, count: 1, pos: hostile, stolen: 0 };
+  state.incidents.next = 10000;
+  state.speed = 7;
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await tap(page, /^Лагерь$/);
+  await tap(page, /^План обороны/);
+  await tap(page, /^Отметить убежище/);
+  await page.touchscreen.tap(195,422);
+  await page.getByText('Выберите свободную клетку в закрытой комнате.', { exact: true }).waitFor();
+  await page.touchscreen.tap(195,350);
+  await sheet.getByText('Убежище · 6 мест', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.guardPlan.shelter, cell(0,-2));
+  await page.locator('#play').evaluate(button => button.click());
+  await sheet.getByText(/укрылись 2/).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.colonists[0].task.job, 'guard');
+  assert.deepEqual(saved.colonists.slice(1).map(person => person.task.job), ['hide','hide']);
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+});
+
+test('the kitchen opens the cooking priorities for the whole crew when nobody is assigned', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  state.tiles[camp + 3] = { type: 'kitchen', variant: 0 };
+  state.animals = [];
+  const [first, second] = state.colonists;
+  state.colonists.forEach(person => C.setWorkPriority(state, person.id, 'cook', 0));
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await page.touchscreen.tap(304,422);
+  await tap(page, /^Назначить исполнителя/);
+  await sheet.getByRole('heading', { name: 'Готовка', exact: true }).waitFor();
+  const priority = second.name + ' · Готовка · Высокий';
+  await tap(page, priority);
+  const saved = (await snapshot(page)).state;
+  assert.equal(C.workPriority(saved.colonists.find(person => person.id === first.id), 'cook'), 0);
+  assert.equal(C.workPriority(saved.colonists.find(person => person.id === second.id), 'cook'), 1);
+  await tap(page, 'Все виды работ');
+  await sheet.getByRole('button', { name: /Готовка.*Назначено в лагере · 1/ }).tap();
+  assert.equal(await sheet.getByRole('button', { name: priority }).getAttribute('aria-pressed'), 'true');
+});
+
+test('the mobile wildlife directory saves the optional food hunt and shows its missing butcher table', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  const wildlife = async () => {
+    await page.locator('#materials').tap();
+    await tap(page, 'Живность и рудники');
+  };
+  await wildlife();
+  const toggle = sheet.getByRole('button', { name: /^Охота при нехватке еды/ });
+  await toggle.tap();
+  await sheet.getByText('Для автоматической охоты нужен разделочный стол.', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.foodHunt, true);
+  await page.reload();
+  await wildlife();
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  await toggle.tap();
+  assert.equal((await snapshot(page)).state.foodHunt, false);
+});
+
 test('a phone player renames a stockpile and reopens its saved meal-only reserve from the inventory', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const camp = C.campPosition(state), root = camp + 3;

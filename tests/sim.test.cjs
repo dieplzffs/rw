@@ -157,6 +157,35 @@ test('a cook converts stored meat into visible dry rations that survive spoilage
   assert.fail('a warm dawn is needed to exercise spoilage');
 });
 
+test('warm-weather spoilage removes exposed milk before grain and leaves roofed roots and dried food intact', () => {
+  const meta = C.emptyMeta(), initial = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(initial), roofed = camp - 2 * C.W;
+  for (const { pos, type } of roomLayout([])) initial.tiles[pos] = { type: type ?? 'grass', variant: 0 };
+  const milk = camp + 1, grain = camp - 1, dried = camp + C.W;
+  for (const pos of [milk, grain, dried]) initial.tiles[pos] = { type: 'grass', variant: 0 };
+  initial.stacks = [{ pos: grain, key: 'grain', amount: 40 }, { pos: roofed, key: 'roots', amount: 50 },
+    { pos: milk, key: 'milk', amount: 40 }, { pos: dried, key: 'jerky', amount: 8 }];
+  initial.stock.food = 138;
+  initial.piles = []; initial.animals = [];
+  initial.incidents.next = initial.threats.next = 10000;
+  initial.colonists.forEach(person => C.setDraft(initial, person.id, true));
+  initial.pause = false;
+  assert.equal(C.roofedFood(initial), 50);
+  for (let date = 5; date <= 10; date++) {
+    const state = structuredClone(initial);
+    state.tick = (date - 1) * C.DAY - 1;
+    assert.ok(C.advance(state, meta));
+    if (state.weather === 'cold') continue;
+    assert.equal(C.stackAt(state, milk).amount, 30);
+    assert.equal(C.stackAt(state, grain).amount, 37);
+    assert.equal(C.stackAt(state, roofed).amount, 50);
+    assert.equal(C.stackAt(state, dried).amount, 8);
+    assert.equal(state.stock.food, state.stacks.reduce((sum, item) => sum + item.amount, 0));
+    return;
+  }
+  assert.fail('a warm day is required');
+});
+
 test('two kitchens reserve different inputs and the last ingredient stays physical across a save', () => {
   const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
   const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state);
@@ -401,6 +430,137 @@ test('rain barrels distribute water from the nearest dry plots outward and freez
   assert.equal(C.cisternStatus(saved, barrel).water, 6);
   assert.equal(C.cisternStatus(saved, barrel).frozen, true);
   assert.ok(fields.every(pos => saved.tiles[pos].cropStart === -24));
+});
+
+test('a growing zone keeps the planted crop, inherits its next crop and places the harvest on the ground', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), camp = engine.campPosition(state), root = camp + 1, W = engine.W;
+  for (let y = -2; y <= 2; y++) for (let x = -3; x <= 5; x++) state.tiles[camp + y * W + x] = { type: 'grass', variant: 0 };
+  const [worker, ...others] = state.colonists;
+  worker.pos = worker.from = camp;
+  others.forEach(person => engine.setDraft(state, person.id, true));
+  for (const work of Object.keys(engine.workTypes)) engine.setWorkPriority(state, worker.id, work, ['build', 'farm'].includes(work) ? 1 : 0);
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.stock.food = 8;
+  state.threats.next = state.incidents.next = 10000;
+  assert.equal(engine.queuePlacement(state, [root], 'field'), 1);
+  assert.ok(engine.setFieldCrop(state, root, 'greens'));
+  const zone = engine.zoneAt(state, root);
+  assert.equal(engine.editZone(state, [root + 1], zone, true), 1);
+  assert.equal(engine.fieldCrop(state.tiles[root + 1]), 'greens');
+  state.pause = false;
+  until(state, meta, s => s.tiles[root].cropNeed !== undefined, 24);
+  assert.equal(state.tiles[root].cropNeed, 140);
+  assert.equal(engine.plantedCrop(state.tiles[root]), 'greens');
+  assert.ok(engine.setFieldCrop(state, root + 1, 'roots'));
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(saved);
+  assert.equal(engine.fieldCrop(saved.tiles[root]), 'roots');
+  assert.equal(engine.plantedCrop(saved.tiles[root]), 'greens');
+  saved.cropClock = saved.tiles[root].cropStart + saved.tiles[root].cropNeed;
+  until(saved, meta, s => s.piles.some(item => item.pos === root && item.key === 'greens'), 12);
+  assert.equal(saved.piles.find(item => item.pos === root && item.key === 'greens').amount, 3);
+  const stored = camp - 2;
+  assert.equal(engine.queuePlacement(saved, [stored], 'stockpile'), 1);
+  assert.ok(engine.setStockpileRules(saved, stored, 'ingredients', false));
+  const grower = saved.colonists[0];
+  engine.setWorkPriority(saved, grower.id, 'haul', 1);
+  engine.setWorkPriority(saved, grower.id, 'farm', 0);
+  engine.setWorkPriority(saved, grower.id, 'build', 0);
+  until(saved, meta, s => engine.cropStock(s).greens === 3, 30);
+  assert.equal(engine.stackAt(saved, stored).key, 'greens');
+});
+
+test('a drafted settler can use a nearby prepared ration while the raw stock is empty', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [guard, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  guard.pos = guard.from = camp;
+  guard.hunger = 30;
+  state.tick = 15; state.pause = false;
+  state.stock.food = 0;
+  state.piles = [];
+  state.stacks = [{ pos: camp + 1, key: 'meal', amount: 1 }];
+  state.tiles[camp + 1].type = 'grass';
+  assert.ok(C.setDraft(state, guard.id, true));
+  assert.ok(C.advance(state, meta));
+  assert.ok(guard.drafted);
+  assert.equal(guard.hunger, 2);
+  assert.equal(C.mealCount(state), 0);
+  assert.equal(state.stock.food, 0);
+});
+
+test('emergency hunting waits for a butcher table, marks small game and releases its own order when a raid starts', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let y = -2; y <= 3; y++) for (let x = -6; x <= 10; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const animals = [['boar', 2], ['rabbit', 4], ['deer', 7]].map(([kind, step], i) => {
+    const pos = camp + step;
+    return { kind, id: 700 + i, pos, from: pos, origin: pos };
+  });
+  state.animals = animals; state.piles = []; state.stacks = [];
+  state.stock.food = 2;
+  state.incidents.next = state.threats.next = 10000;
+  state.pause = false;
+  assert.ok(C.setFoodHunt(state, true));
+  assert.equal(C.foodHuntStatus(state), 'butcher');
+  assert.ok(C.advance(state, meta));
+  assert.ok(animals.every(animal => !animal.order));
+  state.tiles[camp - 2 * C.W] = { type: 'butcherTable', variant: 0 };
+  assert.ok(C.advance(state, meta));
+  const [boar, rabbit, deer] = animals;
+  assert.equal(rabbit.order, 'hunt');
+  assert.ok(rabbit.foodHunt);
+  assert.equal(boar.order, undefined);
+  assert.ok(C.orderAnimal(state, deer.id, 'hunt'));
+  const saved = structuredClone(state);
+  assert.ok(C.setFoodHunt(saved, false));
+  assert.equal(saved.animals.find(animal => animal.id === rabbit.id).order, undefined);
+  assert.equal(saved.animals.find(animal => animal.id === deer.id).order, 'hunt');
+
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 30, count: 1, pos: camp + 9, stolen: 0 };
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.foodHuntStatus(state), 'danger');
+  assert.equal(rabbit.order, undefined);
+  assert.equal(deer.order, 'hunt');
+});
+
+test('ordinary food hauling can outrank another job during a shortage while a low assignment stays low', () => {
+  const firstJob = priority => {
+    const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+    for (let x = -3; x <= 3; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+    state.tiles[camp + 2].type = 'tree';
+    state.piles = [{ pos: camp - 1, key: 'greens', amount: 4 }];
+    state.stacks = []; state.stock.food = 1; state.animals = [];
+    state.pause = false;
+    const [worker, ...others] = state.colonists;
+    worker.pos = worker.from = camp;
+    others.forEach(person => C.setDraft(state, person.id, true));
+    for (const work of Object.keys(C.workTypes)) C.setWorkPriority(state, worker.id, work, work === 'wood' ? 1 : work === 'haul' ? priority : 0);
+    assert.ok(C.setOrder(state, camp + 2, 'wood'));
+    assert.ok(C.advance(state, meta));
+    return worker.task.job;
+  };
+  assert.equal(firstJob(2), 'haul');
+  assert.equal(firstJob(3), 'wood');
+});
+
+test('the seed pocket perk can replant the selected crop immediately without consuming the harvest', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), field = camp + 1;
+  const [grower, ...others] = state.colonists;
+  others.forEach(person => C.setDraft(state, person.id, true));
+  state.tiles[field] = { type: 'field', variant: 0, fieldZoneId: 1, fieldCrop: 'roots', plantedCrop: 'greens', cropStart: 0, cropNeed: 100 };
+  state.cropClock = 100; state.rng = 0;
+  state.animals = []; state.piles = []; state.stock.food = 8;
+  state.incidents.next = state.threats.next = 10000;
+  state.pause = false;
+  grower.task = { job: 'farm', pos: field, path: [], work: 3.9 };
+  grower.pos = grower.from = field;
+  grower.perks = ['seedPocket'];
+  assert.ok(C.advance(state, meta));
+  assert.equal(C.plantedCrop(state.tiles[field]), 'roots');
+  assert.equal(state.tiles[field].cropNeed, 420);
+  assert.ok(state.piles.some(item => item.key === 'greens' && item.amount === 3));
+  assert.ok(C.takeEffects(state).some(effect => effect.label === 'Посеяно сразу!'));
 });
 
 test('studied trail marking unlocks a third expedition plan with a shorter return and reduced risk', () => {
@@ -914,6 +1074,57 @@ test('named defense posts survive a compact frontier save and deploy only their 
   assert.equal(engine.guardStatus(restored), null);
   assert.equal(engine.guardPlanPosts(restored).length, 3);
   assert.equal(engine.deployGuardPlan(restored), 2);
+});
+
+test('the raid shelter reserves separate spaces, preserves carried items and releases survivors after a retreat', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), camp = engine.campPosition(state), W = engine.W;
+  const cell = (x, y) => camp + x + y * W;
+  for (let y = -5; y <= 5; y++) for (let x = -6; x <= 15; x++) state.tiles[cell(x,y)] = { type: 'grass', variant: 0 };
+  for (let y = -4; y <= -1; y++) for (let x = -1; x <= 3; x++) {
+    if (y === -1 && x === 0) state.tiles[cell(x,y)].type = 'door';
+    else if (x === -1 || x === 3 || y === -4 || y === -1) state.tiles[cell(x,y)].type = 'wall';
+  }
+  const [guard, carrier, farmer] = state.colonists;
+  guard.pos = guard.from = camp + 1;
+  carrier.pos = carrier.from = camp;
+  farmer.pos = farmer.from = camp - 1;
+  assert.equal(engine.setRaidShelter(state, camp + 1), false);
+  const refuge = cell(0,-2);
+  assert.ok(engine.setRaidShelter(state, refuge));
+  assert.ok(engine.setGuardPost(state, guard.id, camp + 1));
+  assert.ok(engine.setGuardPlanAuto(state, true));
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'warning', until: 25, count: 1, pos: camp + 13, stolen: 0 };
+  state.animals = [{ id: 1601, kind: 'raider', pos: camp + 13, from: camp + 13, origin: camp + 13, threat: true, behavior: 'waiting' }];
+  state.pause = false;
+  state.incidents.next = 10000;
+  assert.ok(engine.advance(state, meta));
+  assert.equal(guard.task.job, 'guard');
+  assert.notEqual(carrier.task?.job, 'hide');
+  assert.notEqual(farmer.task?.job, 'hide');
+  carrier.task = farmer.task = null;
+  carrier.carry = { key: 'wood', amount: 4 };
+  state.threats.active.until = state.tick + 5;
+  assert.ok(engine.advance(state, meta));
+  assert.equal(carrier.task.job, 'hide');
+  assert.equal(farmer.task.job, 'hide');
+  assert.notEqual(carrier.task.pos, farmer.task.pos);
+  assert.equal(engine.raidShelterStatus(state).slots, 6);
+  assert.deepEqual(carrier.carry, { key: 'wood', amount: 4 });
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(restored);
+  until(restored, meta, live => engine.raidShelterStatus(live).sheltered === 2, 20);
+  assert.equal(restored.colonists[1].carry.amount, 4);
+  restored.colonists[0].hp = 25;
+  assert.ok(engine.advance(restored, meta));
+  assert.equal(restored.colonists[0].task.job, 'hide');
+  restored.threats.active.phase = 'retreat';
+  assert.ok(engine.advance(restored, meta));
+  assert.equal(engine.raidShelterStatus(restored).sheltered, 0);
+  assert.ok(restored.colonists.every(c => c.task?.job !== 'hide'));
+  assert.ok(engine.setRaidShelter(restored, null));
+  assert.equal(engine.raidShelterStatus(restored), null);
 });
 
 test('a defender reroutes to their named post when a route changes and removing the post recalls only them', () => {
@@ -2893,6 +3104,11 @@ test('forecast directs new colonies to walls and sleeping spots and keeps food s
   assert.equal(C.campSuggestion(s).type, 'sleepSpot');
   for (const {pos, type} of plan) if (type === 'sleepSpot') assert.ok(C.setOrder(s, pos, type));
   assert.equal(C.campSuggestion(s).type, 'plot');
+  s.scenario = 'pioneers';
+  const field = C.campSuggestion(s);
+  assert.equal(field.type, 'field');
+  assert.equal(C.queuePlacement(s, [field.pos], field.type), 1);
+  assert.equal(C.fieldDirectory(s).length, 1);
 });
 
 test('doctor and patient meet at the infirmary before consuming medicine', () => {
@@ -3373,6 +3589,7 @@ test('wildlife can be hunted after a reload and a goat led into an enclosure pro
   const beforeMilking = husbandryXP();
   until(resumed, meta, () => tamed.milkAt > milkAt);
   assert.equal(husbandryXP(), beforeMilking + 2);
+  assert.ok(resumed.piles.some(item => item.key === 'milk' && item.amount === C.milkAmount));
   assert.ok(C.penInfo(resumed, pen).cells.has(tamed.pos));
   assert.ok(C.setOrder(resumed, gate, 'dismantle'));
   until(resumed, meta, () => tamed.pen === undefined);
@@ -3381,6 +3598,46 @@ test('wildlife can be hunted after a reload and a goat led into an enclosure pro
     if (resumed.event === 'traveler') assert.ok(C.chooseEvent(resumed, 1));
     return C.activeAnimals(resumed).includes(hunted);
   });
+});
+
+test('winter goats wait at the human ration floor, then one physical delivery can feed the pair', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const pen = camp - 2 * C.W + 1, gate = camp - C.W, source = camp - 3;
+  for (const { pos, type } of roomLayout([], 6)) state.tiles[pos] = { type: type === 'wall' ? 'fence' : 'grass', variant: 0 };
+  state.tiles[gate].type = 'fenceGate'; state.tiles[pen].type = 'pen';
+  state.tiles[source] = { type: 'grass', variant: 0 };
+  const [handler, ...others] = state.colonists;
+  others.forEach(person => C.setDraft(state, person.id, true));
+  for (const work of Object.keys(C.workTypes)) C.setWorkPriority(state, handler.id, work, work === 'tame' ? 1 : 0);
+  handler.pos = handler.from = camp;
+  const goat = { id: 501, kind: 'goat', domestic: true, pen, pos: pen, from: pen, origin: pen, milkAt: 0 };
+  state.animals = [goat, { ...goat, id: 502, pos: pen + 1, from: pen + 1, origin: pen + 1 }];
+  handler.perks = ['sharedFeed'];
+  state.piles = [];
+  state.stacks = [{ pos: source, key: 'roots', amount: 6 }];
+  state.stock.food = 6;
+  state.threats.next = state.incidents.next = 10000;
+  state.weather = 'cold'; state.pause = false;
+  assert.equal(C.penInfo(state, pen).pasture, 0);
+  assert.ok(C.livestockFeeding(state, goat).hungry);
+  assert.ok(C.advance(state, meta));
+  assert.equal(handler.task, null);
+  assert.equal(state.stock.food, 6);
+  state.stacks[0].amount = state.stock.food = 11;
+  assert.ok(C.advance(state, meta));
+  assert.equal(handler.task.job, 'feed');
+  until(state, meta, () => handler.carry?.key === 'roots', 12);
+  assert.equal(state.stock.food, 10);
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(restored);
+  restored.rng = 0;
+  until(restored, meta, s => s.piles.some(item => item.key === 'milk'), 30);
+  const fed = restored.animals[0];
+  assert.ok(fed.fedUntil > restored.tick);
+  assert.ok(!C.livestockFeeding(restored, fed).hungry);
+  assert.equal(restored.animals[1].fedUntil, fed.fedUntil);
+  assert.equal(restored.piles.find(item => item.key === 'milk').amount, C.milkAmount);
+  assert.equal(restored.colonists[0].carry, undefined);
 });
 
 test('two markers in one enclosure share capacity and a gate held open releases livestock', () => {
