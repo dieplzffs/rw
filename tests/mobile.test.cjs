@@ -1380,6 +1380,27 @@ test('a pending event restores and prevents an unaffordable trade', async t => {
   assert.equal((await snapshot(page)).state.stock.wood, 9);
 });
 
+test('a WebKit event dialog still accepts touch when the phone turns back to portrait', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  state.event = 'merchant';
+  state.stock.wood = 9;
+  const safari = await webkit.launch();
+  t.after(() => safari.close());
+  const { defaultBrowserType, ...device } = devices['iPhone 13'];
+  const context = await safari.newContext({ ...device, viewport: { width: 844, height: 390 } });
+  await context.addInitScript(({ key, data }) => localStorage.setItem(key, data),
+    { key, data: JSON.stringify({ state, meta }) });
+  const page = await context.newPage();
+  await page.goto(url);
+  const choice = page.getByRole('button', { name: 'Оставить древесину' });
+  await choice.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => innerWidth === 390);
+  await choice.tap({ timeout: 8000 });
+  assert.equal((await snapshot(page)).state.event, null);
+  assert.equal(await page.locator('#sheet').evaluate(dialog => dialog.open), false);
+});
+
 test('a cold snap shows a temporary warning and marks the journal unread', async t => {
   const meta = C.emptyMeta();
   const state = C.create(711, meta);
