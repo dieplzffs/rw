@@ -48,6 +48,47 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('a phone player opens a locked project, builds a research table and unlocks the recipe while time runs', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' }), camp = C.campPosition(state);
+  for (let y = -3; y <= 3; y++) for (let x = -4; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [worker, ...other] = state.colonists;
+  worker.pos = worker.from = camp;
+  other.forEach(c => C.setDraft(state, c.id, true));
+  C.setWorkPriority(state, worker.id, 'build', 1);
+  C.setWorkPriority(state, worker.id, 'craft', 1);
+  state.stock.wood = state.stock.food = 100;
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  state.speed = 4;
+  const page = await mobile(t, { state, meta });
+  page.setDefaultTimeout(12000);
+  const sheet = page.locator('#sheet');
+  await tap(page, /^Стройка$/);
+  await tap(page, /^Хозяйство$/);
+  const locked = page.locator('#build-tools').getByRole('button', { name: 'Сушилка для мяса' });
+  assert.match(await locked.getAttribute('aria-description'), /Сухие припасы/);
+  await locked.tap();
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await sheet.getByRole('button', { name: /^Сухие припасы/ }).tap();
+  await sheet.getByText('В работе · 0%').waitFor();
+  await sheet.getByRole('button', { name: /^Поставить стол исследователя/ }).tap();
+  await page.touchscreen.tap(268, 422);
+  assert.equal((await snapshot(page)).state.tiles[camp + 2].order, 'researchBench');
+  await tap(page, /^Лагерь$/);
+  await tap(page, /^Исследования$/);
+  await page.locator('#play').evaluate(button => button.click());
+  await sheet.getByText('Изучено', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.research.completed[0], 'preservation');
+  await sheet.getByRole('button', { name: 'Построить · Сушилка для мяса' }).tap();
+  await page.touchscreen.tap(123, 422);
+  await page.locator('#play').evaluate(button => button.click());
+  await page.reload();
+  const saved = (await snapshot(page)).state;
+  assert.ok(saved.research.completed.includes('preservation'));
+  assert.equal(saved.tiles[camp - 2].order, 'dryingRack');
+  assert.equal(saved.tiles[camp + 2].type, 'researchBench');
+});
+
 test('repeated selection cycles through a building, cargo, wildlife and each settler on its second cell', async t => {
   for (const desktop of [false, true]) await t.test(desktop ? 'mouse' : 'touch', async t => {
     const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });

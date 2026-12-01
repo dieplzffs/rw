@@ -36,6 +36,131 @@ function queueRoomParts(s, plan) {
   for (const {pos, type} of plan) if (type && type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
 }
 
+test('a frontier research table opens new construction and retains each project across switches and reload', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state), bench = camp + 2;
+  for (let y = -3; y <= 3; y++) for (let x = -3; x <= 6; x++) state.tiles[camp + y * W + x] = { type: 'grass', variant: 0 };
+  const [worker, ...others] = state.colonists;
+  worker.pos = worker.from = camp;
+  for (const c of others) assert.ok(engine.setDraft(state, c.id, true));
+  engine.setWorkPriority(state, worker.id, 'craft', 1);
+  engine.setWorkPriority(state, worker.id, 'build', 1);
+  state.stock.wood = state.stock.food = 100;
+  state.animals = [];
+  state.incidents.next = state.threats.next = 10000;
+  state.pause = false;
+  assert.match(engine.buildRestriction(state, 'dryingRack'), /Сухие припасы/);
+  assert.equal(engine.setOrder(state, camp + 4, 'dryingRack'), false);
+  assert.ok(engine.setResearch(state, 'preservation'));
+  assert.ok(engine.setOrder(state, bench, 'researchBench', 1));
+  for (let i = 0; i < 28 && engine.researchStatus(state, 'preservation').progress < 3; i++) assert.ok(engine.advance(state, meta));
+  assert.equal(state.tiles[bench].type, 'researchBench');
+  assert.deepEqual(engine.buildingCells(state, bench), [bench, bench + W]);
+  const prior = engine.researchStatus(state, 'preservation').progress;
+  assert.ok(prior >= 3);
+  assert.ok(engine.setResearch(state, 'irrigation'));
+  assert.equal(worker.task, null);
+  for (let i = 0; i < 4; i++) assert.ok(engine.advance(state, meta));
+  assert.equal(engine.researchStatus(state, 'preservation').progress, prior);
+  assert.ok(engine.researchStatus(state, 'irrigation').progress > 0);
+  assert.ok(engine.setResearch(state, 'preservation'));
+
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(saved);
+  assert.equal(engine.researchStatus(saved, 'preservation').progress, prior);
+  assert.ok(engine.researchStatus(saved, 'preservation').active);
+  for (let i = 0; i < 75 && !engine.researchStatus(saved, 'preservation').completed; i++) assert.ok(engine.advance(saved, meta));
+  assert.ok(engine.researchStatus(saved, 'preservation').completed);
+  assert.equal(saved.research.active, null);
+  assert.equal(engine.setResearch(saved, 'preservation'), false);
+  assert.equal(engine.buildRestriction(saved, 'dryingRack'), '');
+  assert.ok(engine.setOrder(saved, camp + 4, 'dryingRack'));
+  assert.match(engine.buildRestriction(saved, 'cistern'), /Полив полей/);
+});
+
+test('a cook converts stored meat into visible dry rations that survive spoilage and ordinary rationing', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const rack = camp + 2, storage = camp - 1;
+  for (let y = -2; y <= 2; y++) for (let x = -3; x <= 4; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [cook, ...others] = state.colonists;
+  cook.pos = cook.from = camp + 1;
+  C.setWorkPriority(state, cook.id, 'cook', 1);
+  others.forEach(c => C.setDraft(state, c.id, true));
+  state.tiles[rack].type = 'dryingRack';
+  state.piles = [];
+  state.stacks = [{ pos: storage, key: 'meat-boar', amount: 3 }];
+  state.stock.food = 12;
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  for (let i = 0; i < 12 && !state.piles.some(p => p.key === 'jerky'); i++) assert.ok(C.advance(state, meta));
+  assert.equal(state.piles.find(p => p.key === 'jerky')?.amount, 2);
+  assert.equal(C.meatStock(state)['meat-boar'], 1);
+  assert.equal(state.stock.food, 10);
+
+  for (let date = 5; date <= 10; date++) {
+    const saved = JSON.parse(JSON.stringify(state));
+    saved.stacks = [{ pos: storage, key: 'jerky', amount: 8 }, { pos: camp, key: 'food', amount: 75 }];
+    saved.stock.food = 83;
+    saved.tick = (date - 1) * C.DAY - 1;
+    saved.colonists.forEach(c => { c.drafted = true; c.task = null; });
+    assert.ok(C.advance(saved, meta));
+    if (saved.weather === 'cold') continue;
+    assert.ok(saved.log.some(e => e.text.includes('испортилась')));
+    assert.equal(C.driedStock(saved), 8);
+    assert.ok(saved.stock.food < 83 && saved.stock.food >= 8);
+    return;
+  }
+  assert.fail('a warm dawn is needed to exercise spoilage');
+});
+
+test('rain barrels distribute water from the nearest dry plots outward and freeze with inventory intact', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), barrel = camp + 2;
+  for (let y = -4; y <= 4; y++) for (let x = -4; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  state.tiles[barrel].type = 'cistern';
+  const fields = [barrel + 1, barrel - 1, barrel + 3 * C.W];
+  for (const pos of fields) state.tiles[pos] = { type: 'field', variant: 0, cropStart: 0, cropNeed: 240 };
+  state.colonists.forEach(c => C.setDraft(state, c.id, true));
+  state.threats.next = state.incidents.next = 10000;
+  state.animals = [];
+  state.weather = 'rain';
+  state.pause = false;
+  for (let i = 0; i < 12; i++) assert.ok(C.advance(state, meta));
+  assert.ok(fields.every(pos => state.tiles[pos].cropStart === -24));
+  assert.equal(C.cisternStatus(state, barrel).water, 6);
+  assert.equal(C.cisternStatus(state, barrel).source, 'rain');
+  assert.ok(C.cropStatus(state, state.tiles[fields[2]]).watered);
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(saved);
+  saved.weather = 'cold';
+  for (let i = 0; i < 4; i++) assert.ok(C.advance(saved, meta));
+  assert.equal(C.cisternStatus(saved, barrel).water, 6);
+  assert.equal(C.cisternStatus(saved, barrel).frozen, true);
+  assert.ok(fields.every(pos => saved.tiles[pos].cropStart === -24));
+});
+
+test('studied trail marking unlocks a third expedition plan with a shorter return and reduced risk', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), [guide] = state.colonists;
+  const site = 'ridge';
+  state.stock.food = 30;
+  const base = C.journeyQuote(state, site, guide.id, 'quick');
+  const locked = C.journeyQuote(state, site, guide.id, 'survey');
+  assert.match(locked.reason, /Разметка троп/);
+  assert.equal(C.sendJourney(state, site, guide.id, 'survey'), false);
+  state.research = { active: null, progress: { trailcraft: C.technologies.trailcraft.work }, completed: ['trailcraft'] };
+  const ready = C.journeyQuote(state, site, guide.id, 'survey');
+  assert.equal(ready.reason, '');
+  assert.equal(ready.food, base.food + 1);
+  assert.ok(ready.inbound < base.inbound);
+  assert.ok(T.odds(T.routes[site].choices[1], 'survey', guide) < T.odds(T.routes[site].choices[1], 'quick', guide));
+  assert.ok(T.odds(T.routes[site].choices[1], 'survey', guide) > T.odds(T.routes[site].choices[1], 'careful', guide));
+  assert.ok(C.sendJourney(state, site, guide.id, 'survey'));
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(restored);
+  assert.equal(restored.trails.active.plan, 'survey');
+  assert.ok(C.researchStatus(restored, 'trailcraft').completed);
+});
+
 test('frost follows actual position and heated shelter is lost when a wall is breached', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const plan = roomLayout(['bed', 'sleepSpot', 'floor', 'floor']);
@@ -1517,7 +1642,7 @@ test('crops mature at weather-dependent rates and are resown after harvest', () 
   assert.ok(C.setOrder(state, field, 'field'));
   state.pause = false;
   until(state, meta, s => s.tiles[field].type === 'field', 10);
-  assert.deepEqual(C.cropStatus(state, state.tiles[field]), { stage: 'seeded', progress: 0, remaining: 21, soil: 'rich' });
+  assert.deepEqual(C.cropStatus(state, state.tiles[field]), { stage: 'seeded', progress: 0, remaining: 21, soil: 'rich', watered: false });
   const rate = {};
   for (const weather of ['clear', 'rain', 'cold']) {
     const branch = JSON.parse(JSON.stringify(state));
