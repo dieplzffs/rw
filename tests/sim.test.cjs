@@ -1118,6 +1118,14 @@ test('the raid shelter reserves separate spaces, preserves carried items and rel
   state.animals = [{ id: 1601, kind: 'raider', pos: camp + 13, from: camp + 13, origin: camp + 13, threat: true, behavior: 'waiting' }];
   state.pause = false;
   state.incidents.next = 10000;
+  const unavailable = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(unavailable);
+  unavailable.colonists[0].hp = 40;
+  unavailable.threats.active.until = 5;
+  assert.ok(engine.advance(unavailable, meta));
+  assert.equal(unavailable.colonists[0].task.job, 'hide');
+  assert.ok(unavailable.colonists[0].task.withdrew);
+
   assert.ok(engine.advance(state, meta));
   assert.equal(guard.task.job, 'guard');
   assert.notEqual(carrier.task?.job, 'hide');
@@ -1136,6 +1144,9 @@ test('the raid shelter reserves separate spaces, preserves carried items and rel
   engine.expandSave(restored);
   until(restored, meta, live => engine.raidShelterStatus(live).sheltered === 2, 20);
   assert.equal(restored.colonists[1].carry.amount, 4);
+  restored.colonists[0].hp = 40;
+  assert.ok(engine.advance(restored, meta));
+  assert.equal(restored.colonists[0].task.job, 'guard');
   restored.colonists[0].hp = 25;
   assert.ok(engine.advance(restored, meta));
   assert.equal(restored.colonists[0].task.job, 'hide');
