@@ -544,6 +544,26 @@ test('ordinary food hauling can outrank another job during a shortage while a lo
   assert.equal(firstJob(3), 'wood');
 });
 
+test('a kitchen with ingredients gets a first batch ahead of routine harvesting at the same work priority', () => {
+  const firstJob = cookPriority => {
+    const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+    for (let x = -4; x <= 4; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+    state.tiles[camp - 1] = { type: 'field', variant: 0, fieldZoneId: 1, ready: 0 };
+    state.tiles[camp + 2].type = 'kitchen';
+    state.piles = []; state.animals = [];
+    state.stacks = [{ pos: camp, key: 'greens', amount: 8 }];
+    state.stock.food = 8; state.pause = false;
+    const [worker, ...others] = state.colonists;
+    worker.pos = worker.from = camp;
+    others.forEach(person => C.setDraft(state, person.id, true));
+    for (const work of Object.keys(C.workTypes)) C.setWorkPriority(state, worker.id, work, work === 'farm' ? 2 : work === 'cook' ? cookPriority : 0);
+    assert.ok(C.advance(state, meta));
+    return worker.task.job;
+  };
+  assert.equal(firstJob(2), 'cook');
+  assert.equal(firstJob(3), 'farm');
+});
+
 test('the seed pocket perk can replant the selected crop immediately without consuming the harvest', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), field = camp + 1;
   const [grower, ...others] = state.colonists;
