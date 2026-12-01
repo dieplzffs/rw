@@ -48,6 +48,145 @@ const snapshot = page => page.evaluate(k => {
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
 
+test('a phone player renames a stockpile and reopens its saved meal-only reserve from the inventory', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(state), root = camp + 3;
+  for (const pos of [root, root + 1]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  assert.equal(C.queuePlacement(state, [root, root + 1], 'stockpile'), 2);
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  const directory = async () => {
+    await page.locator('#materials').tap();
+    await tap(page, /^Склады/);
+  };
+  await directory();
+  await sheet.getByRole('button', { name: /^Склад 1/ }).tap();
+  await tap(page, 'Переименовать склад');
+  await sheet.getByRole('textbox', { name: 'Название склада' }).fill('Ужины у входа');
+  await tap(page, 'Сохранить название');
+  await sheet.getByRole('heading', { name: 'Ужины у входа' }).waitFor();
+  await sheet.getByText('Отдельные виды еды', { exact: true }).tap();
+  await sheet.getByRole('button', { name: 'Готовые блюда', exact: true }).tap();
+  await tap(page, 'Запасной');
+  await page.reload();
+  await directory();
+  await sheet.getByRole('button', { name: /^Ужины у входа/ }).tap();
+  assert.equal(await sheet.getByRole('button', { name: 'Запасной' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await sheet.getByRole('button', { name: 'Готовые блюда', exact: true }).getAttribute('aria-pressed'), 'true');
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[root + 1].stockpilePriority, 'reserve');
+  assert.equal(saved.tiles[root + 1].stockpileFilter, 'meals');
+});
+
+test('the phone kitchen inspector follows its cook from collecting ingredients to carrying them', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), kitchen = camp + 3;
+  for (let x = -4; x <= 5; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  const [cook, ...others] = state.colonists;
+  cook.pos = cook.from = camp;
+  for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state, cook.id, branch, branch === 'cook' ? 1 : 0);
+  others.forEach(person => C.setDraft(state, person.id, true));
+  state.animals = []; state.piles = [];
+  state.stacks = [{ pos: camp - 3, key: 'meat-boar', amount: 1 }];
+  state.stock.food = 1;
+  state.tiles[kitchen] = { type: 'kitchen', variant: 0 };
+  state.incidents.next = state.threats.next = 10000;
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await page.touchscreen.tap(304, 422);
+  await sheet.getByRole('heading', { name: 'Кухонный стол' }).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  await sheet.getByText(/Идёт за продуктами/).waitFor();
+  await sheet.getByText(/Несёт продукты/).waitFor();
+  await sheet.getByText('Сырая еда: 0 · Готовые блюда: 1 / 3').waitFor();
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+});
+
+test('either half of a sleeping spot opens the same saved assignment on a phone', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), spot = camp + 3;
+  const wing = spot + C.W;
+  for (const pos of [spot, wing]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  assert.ok(C.setOrder(state, spot, 'sleepSpot', 0));
+  assert.deepEqual(C.buildingCells(state, wing), [spot, wing]);
+  state.animals = [];
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  const [person] = state.colonists;
+  await page.touchscreen.tap(304, 458);
+  await sheet.getByRole('heading', { name: 'Спальное место' }).waitFor();
+  await tap(page, 'Назначить спальное место');
+  await sheet.getByRole('button', { name: person.name, exact: true }).tap();
+  await sheet.getByText('Закреплено · ' + person.name, { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.tiles[spot].bedOwner, person.id);
+  await page.reload();
+  await page.touchscreen.tap(304, 422);
+  await sheet.getByText('Закреплено · ' + person.name, { exact: true }).waitFor();
+  await tap(page, 'Назначить спальное место');
+  await tap(page, 'Любой поселенец');
+  await sheet.getByText('Общее спальное место', { exact: true }).waitFor();
+  assert.equal((await snapshot(page)).state.tiles[spot].bedOwner, undefined);
+});
+
+test('a phone blueprint has live worker and partial delivery status', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), kitchen = camp + 3;
+  for (let x = -6; x <= 5; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  state.animals = [];
+  state.incidents.next = state.threats.next = 10000;
+  state.stacks = [{ pos: camp + 1, key: 'wood', amount: 2 }];
+  state.piles = [{ pos: camp - 5, key: 'wood', amount: 4 }];
+  state.stock.wood = 2;
+  assert.ok(C.setOrder(state, kitchen, 'kitchen'));
+  const [builder, ...others] = state.colonists;
+  builder.pos = builder.from = camp;
+  for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state, builder.id, branch, branch === 'build' ? 1 : 0);
+  others.forEach(person => C.setDraft(state, person.id, true));
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await page.touchscreen.tap(304, 422);
+  await sheet.getByText('В очереди · Кухонный стол', { exact: true }).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  await sheet.getByText(builder.name + ' · Идёт за материалами', { exact: true }).waitFor();
+  await sheet.getByText(builder.name + ' · Несёт материалы', { exact: true }).waitFor();
+  await sheet.getByText('Завезено 2 / 6 древесины', { exact: true }).waitFor();
+  await sheet.getByText(builder.name + ' · Идёт за материалами', { exact: true }).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  const underway = (await snapshot(page)).state;
+  assert.equal(underway.tiles[kitchen].delivered, 2);
+  assert.equal(underway.colonists[0].task.input.source, camp - 5);
+  assert.equal(underway.colonists[0].task.input.stored, false);
+  await tap(page, 'Стройка');
+  await tap(page, 'Очередь');
+  await sheet.getByRole('button', { name: /Кухонный стол.*Завезено 2 \/ 6 древесины/ }).tap();
+  await tap(page, 'Снять задание');
+  const saved = (await snapshot(page)).state;
+  assert.ok(saved.piles.some(item => item.pos === kitchen && item.key === 'wood' && item.amount === 2));
+  assert.equal(saved.tiles[kitchen].order, undefined);
+});
+
+test('a selected settler shows a route and the phone inspector centers its destination', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), dest = camp + 6;
+  const [person] = state.colonists;
+  person.pos = person.from = camp;
+  for (let x = 0; x <= 6; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  state.tiles[dest].type = 'path';
+  state.piles = []; state.animals = [];
+  assert.ok(C.setDraft(state, person.id, true));
+  assert.ok(C.orderMove(state, person.id, dest));
+  const page = await mobile(t, { state, meta });
+  await page.evaluate(() => {
+    const ctx = document.querySelector('#world').getContext('2d');
+    const stroke = ctx.stroke.bind(ctx);
+    ctx.stroke = (...args) => {
+      if (ctx.strokeStyle === '#f4d288' && ctx.getLineDash().length) window.routeDrawn = true;
+      stroke(...args);
+    };
+  });
+  await tap(page, new RegExp('^' + person.name + ' · '));
+  await page.waitForFunction(() => window.routeDrawn);
+  await tap(page, 'Показать, куда идёт');
+  await page.touchscreen.tap(195, 422);
+  await page.locator('#sheet').getByRole('heading', { name: 'Тропа', exact: true }).waitFor();
+});
+
 test('a phone player opens a locked project, builds a research table and unlocks the recipe while time runs', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' }), camp = C.campPosition(state);
   for (let y = -3; y <= 3; y++) for (let x = -4; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
@@ -2009,7 +2148,7 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
   await tap(page, 'Запустить время');
   const cooked = page.getByText('Сырая еда: 0 · Готовые блюда: 1 / 1', { exact: true });
-  for (let i = 0; i < 15 && !(await cooked.isVisible()); i++) await page.clock.runFor(155);
+  for (let i = 0; i < 75 && !(await cooked.isVisible()); i++) await page.clock.runFor(155);
   assert.ok(await cooked.isVisible());
   await tap(page, 'Пауза');
   const done = (await snapshot(page)).state;
@@ -2470,6 +2609,50 @@ test('sleeping settlers close their eyes and animate only after arriving at thei
     assert.notDeepEqual(mode.resting.glyphs, mode.animated.glyphs);
     assert.equal(mode.reduced[0].glyphs.length, 1);
     assert.deepEqual(mode.reduced[0], mode.reduced[1]);
+  }
+});
+
+test('a meal bowl rises only once the settler starts eating and stays still with reduced motion', async t => {
+  const page = await mobile(t);
+  const modes = await page.evaluate(() => {
+    const C = Colony.forMap(), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1 });
+    const [person] = state.colonists;
+    state.colonists = [person];
+    state.animals = []; state.piles = []; state.stacks = [];
+    person.pos = person.from = C.home;
+    person.carry = { key: 'meal', amount: 1 };
+    person.task = { job: 'eat', pos: C.home + 1, path: [] };
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 144;
+    const view = { x: 60 - (C.home % C.W) * A.T, y: 55 - Math.floor(C.home / C.W) * A.T, scale: 1 };
+    const g = canvas.getContext('2d'), fill = g.fill.bind(g);
+    let bowl;
+    g.fill = (...args) => {
+      if (g.fillStyle === '#f0cb80') {
+        const { a, e, f } = g.getTransform();
+        bowl = { size: a, x: e, y: f };
+      }
+      fill(...args);
+    };
+    const frame = (mode, timestamp, reduced = false) => {
+      bowl = undefined;
+      A.render(canvas, state, view, timestamp, 1, null, null, null, [], [], [], reduced, mode);
+      return bowl;
+    };
+    return ['pixel', 'ink'].map(mode => {
+      person.task.eating = false;
+      const carrying = [frame(mode, 100), frame(mode, 200)];
+      person.task.eating = true;
+      const eating = [frame(mode, 100), frame(mode, 200)];
+      const reduced = [frame(mode, 100, true), frame(mode, 200, true)];
+      return { carrying, eating, reduced };
+    });
+  });
+  for (const { carrying, eating, reduced } of modes) {
+    assert.deepEqual(carrying[0], carrying[1]);
+    assert.ok(eating[1].size < carrying[1].size && eating[1].y < eating[0].y);
+    assert.deepEqual(reduced[0], reduced[1]);
   }
 });
 

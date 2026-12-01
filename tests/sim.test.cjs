@@ -78,6 +78,49 @@ test('a frontier research table opens new construction and retains each project 
   assert.match(engine.buildRestriction(saved, 'cistern'), /Полив полей/);
 });
 
+test('a large blueprint stages wood from two stacks and returns delivered wood when cancelled', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state), bench = camp + 3;
+  for (let y = -4; y <= 4; y++) for (let x = -6; x <= 6; x++) state.tiles[camp + y * W + x] = { type: 'grass', variant: 0 };
+  const [worker, ...others] = state.colonists;
+  worker.pos = worker.from = camp;
+  for (const job of Object.keys(engine.workTypes)) engine.setWorkPriority(state, worker.id, job, job === 'build' ? 1 : 0);
+  for (const c of others) assert.ok(engine.setDraft(state, c.id, true));
+  state.animals = []; state.piles = [];
+  state.stacks = [{ pos: camp - W, key: 'wood', amount: 2 }, { pos: camp - 4, key: 'wood', amount: 4 }];
+  state.stock.wood = 6; state.stock.food = 25;
+  state.incidents.next = state.threats.next = 10000;
+  state.pause = false;
+  assert.ok(engine.setOrder(state, bench, 'researchBench'));
+  assert.ok(engine.advance(state, meta));
+  assert.equal(worker.task.input.source, camp - W);
+  assert.equal(state.stock.wood, 6);
+  assert.ok(engine.advance(state, meta));
+  assert.deepEqual(worker.carry, { key: 'wood', amount: 2 });
+  assert.deepEqual(engine.buildingSupply(state, bench), { received: 0, required: 6 });
+  for (let i = 0; i < 10 && !state.tiles[bench].delivered; i++) assert.ok(engine.advance(state, meta));
+  assert.deepEqual(engine.buildingSupply(state, bench), { received: 2, required: 6 });
+  assert.equal(state.tiles[bench].buildWork, undefined);
+  assert.deepEqual(engine.constructionQueue(state), [{ pos: bench, type: 'researchBench', urgent: false, clearing: false,
+    progress: 0, supply: { received: 2, required: 6 } }]);
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(restored);
+  assert.deepEqual(engine.buildingSupply(restored, bench), { received: 2, required: 6 });
+  const cancelled = JSON.parse(JSON.stringify(restored));
+  engine.expandSave(cancelled);
+  assert.ok(engine.setOrder(cancelled, bench, null));
+  assert.equal(cancelled.stock.wood, 4);
+  assert.equal(cancelled.piles.find(item => item.key === 'wood')?.amount, 2);
+  assert.equal(engine.buildingSupply(cancelled, bench), null);
+  for (let i = 0; i < 35 && restored.tiles[bench].type !== 'researchBench'; i++) assert.ok(engine.advance(restored, meta));
+  assert.equal(restored.tiles[bench].type, 'researchBench');
+  assert.equal(restored.tiles[bench].builtCost, 6);
+  assert.equal(restored.stock.wood, 0);
+  assert.ok(!restored.stacks.some(stack => stack.key === 'wood'));
+  assert.deepEqual(engine.constructionQueue(restored), []);
+});
+
 test('a cook converts stored meat into visible dry rations that survive spoilage and ordinary rationing', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
   const rack = camp + 2, storage = camp - 1;
@@ -112,6 +155,227 @@ test('a cook converts stored meat into visible dry rations that survive spoilage
     return;
   }
   assert.fail('a warm dawn is needed to exercise spoilage');
+});
+
+test('two kitchens reserve different inputs and the last ingredient stays physical across a save', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), W = engine.W, camp = engine.campPosition(state);
+  for (let y = -5; y <= 5; y++) for (let x = -6; x <= 6; x++) state.tiles[camp + y * W + x] = { type: 'grass', variant: 0 };
+  const [first, second, third] = state.colonists;
+  const rack = camp + 3 * W, kitchens = [camp + 4, camp - 4];
+  for (const pos of kitchens) state.tiles[pos].type = 'kitchen';
+  for (const c of [first, second]) {
+    c.pos = c.from = camp;
+    for (const job of Object.keys(engine.workTypes)) engine.setWorkPriority(state, c.id, job, job === 'cook' ? 1 : 0);
+  }
+  assert.ok(engine.setDraft(state, third.id, true));
+  state.animals = [];
+  state.piles = [];
+  state.stacks = [{ pos: rack, key: 'meat-goat', amount: 1 }];
+  state.stock.food = 1;
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  assert.ok(engine.advance(state, meta));
+  assert.equal(first.task?.input.source, rack);
+  assert.notEqual(second.task?.job, 'cook');
+  assert.equal(state.stock.food, 1);
+  for (let i = 0; i < 10 && !first.carry; i++) assert.ok(engine.advance(state, meta));
+  assert.deepEqual(first.carry, { key: 'meat-goat', amount: 1 });
+  assert.equal(state.stock.food, 0);
+  assert.equal(engine.mealCount(state), 0);
+
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(restored);
+  const worker = restored.colonists[0];
+  assert.deepEqual(worker.carry, first.carry);
+  assert.ok(worker.task.path.length);
+  const interrupted = JSON.parse(JSON.stringify(restored));
+  assert.ok(engine.setMealPolicy(interrupted, worker.task.pos, 'paused'));
+  assert.ok(engine.advance(interrupted, meta));
+  assert.equal(interrupted.colonists[0].task, null);
+  assert.deepEqual(interrupted.colonists[0].carry, first.carry);
+  assert.equal(engine.mealCount(interrupted), 0);
+
+  for (let i = 0; i < 14 && !engine.mealCount(restored); i++) assert.ok(engine.advance(restored, meta));
+  assert.equal(engine.mealCount(restored), 1);
+  assert.equal(worker.carry, undefined);
+  assert.ok(!restored.stacks.some(stack => stack.key === 'meat-goat'));
+});
+
+test('a cook picks up loose ingredients next to the kitchen even when the camp has no stored food', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const kitchen = camp + 3, pickup = camp - 1;
+  for (let x = -3; x <= 5; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  const [cook, ...others] = state.colonists;
+  cook.pos = cook.from = camp;
+  for (const job of Object.keys(C.workTypes)) C.setWorkPriority(state, cook.id, job, job === 'cook' ? 1 : 0);
+  others.forEach(person => C.setDraft(state, person.id, true));
+  state.animals = [];
+  state.stacks = [];
+  state.piles = [{ pos: pickup, key: 'berries', amount: 1 }];
+  state.stock.food = 0;
+  state.threats.next = state.incidents.next = 10000;
+  state.tiles[kitchen].type = 'kitchen';
+  state.pause = false;
+  assert.ok(C.advance(state, meta));
+  assert.deepEqual(cook.task.input, { key: 'berries', amount: 1, source: pickup, stored: false });
+  for (let i = 0; i < 10 && !C.mealCount(state); i++) assert.ok(C.advance(state, meta));
+  assert.equal(C.mealCount(state), 1);
+  assert.equal(state.stock.food, 0);
+  assert.ok(!state.piles.some(item => item.key === 'berries'));
+});
+
+test('diners reserve separate seats at a roofed table and finish the same meals after reloading', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [first, second, third] = state.colonists;
+  const layout = roomLayout(['table', 'floor', 'floor', 'floor']);
+  const table = layout.find(cell => cell.type === 'table').pos;
+  for (const { pos, type } of layout) state.tiles[pos] = { type: type === 'floor' ? 'grass' : type, variant: 0 };
+  for (const pos of [camp, camp + 1, camp - 1]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  for (const c of [first, second]) {
+    c.from = c.pos = camp;
+    c.hunger = 30;
+    for (const job of Object.keys(C.workTypes)) C.setWorkPriority(state, c.id, job, 0);
+  }
+  assert.ok(C.setDraft(state, third.id, true));
+  const kitchen = camp + 2;
+  state.tiles[kitchen] = { type: 'kitchen', variant: 0, mealPolicy: 'paused' };
+  state.piles = [{ pos: camp + 1, key: 'meal', amount: 2 }];
+  state.stock.food = 2;
+  state.pause = false;
+  state.tick = 15;
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  assert.ok(C.advance(state, meta));
+  assert.ok([first, second].every(c => c.task?.job === 'eat' && c.task.pos === table));
+  assert.notEqual(first.task.seat, second.task.seat);
+  assert.ok([first, second].every(c => C.shelterAt(state, c.task.seat) === 'covered'));
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(saved);
+  for (let i = 0; i < 13 && C.mealCount(saved); i++) assert.ok(C.advance(saved, meta));
+  assert.equal(C.mealCount(saved), 0);
+  assert.ok(saved.colonists.slice(0, 2).every(c => c.hunger === 2));
+});
+
+test('a meal stays with its diner when a kitchen is closed and can be eaten without a table', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const [diner, ...others] = state.colonists;
+  for (const pos of [camp - 1, camp, camp + 1, camp + 2]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  diner.from = diner.pos = camp;
+  diner.hunger = 30;
+  others.forEach(c => C.setDraft(state, c.id, true));
+  const kitchen = camp + 2;
+  state.tiles[kitchen].type = 'kitchen';
+  state.piles = [{ pos: camp - 1, key: 'meal', amount: 1 }];
+  state.stock.food = 0;
+  state.pause = false;
+  state.tick = 15;
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  assert.ok(C.advance(state, meta) && C.advance(state, meta));
+  assert.equal(diner.carry.key, 'meal');
+  assert.ok(C.setOrder(state, kitchen, 'dismantle'));
+  assert.ok(C.advance(state, meta));
+  assert.ok(diner.task.ground);
+  assert.equal(diner.carry.key, 'meal');
+  assert.ok(C.advance(state, meta) && C.advance(state, meta));
+  assert.equal(diner.carry, undefined);
+  assert.equal(diner.hunger, 2);
+});
+
+test('assigned sleeping places survive a save and a second settler chooses the shared bed', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const plan = roomLayout(['bed', 'bed', 'floor', 'floor']);
+  for (const { pos, type } of plan) state.tiles[pos] = { type: type === 'floor' ? 'grass' : type, variant: 0 };
+  const [shared, personal] = plan.filter(cell => cell.type === 'bed').map(cell => cell.pos);
+  const [owner, companion, standby] = state.colonists;
+  owner.pos = owner.from = companion.pos = companion.from = camp;
+  owner.energy = companion.energy = 20;
+  assert.ok(C.setDraft(state, standby.id, true));
+  assert.ok(C.setBedOwner(state, personal, owner.id));
+  state.animals = []; state.pause = false;
+  state.threats.next = state.incidents.next = 10000;
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  C.expandSave(saved);
+  assert.equal(C.assignedBed(saved, owner.id), personal);
+  assert.equal(C.bedOwner(saved, personal).id, owner.id);
+  assert.ok(C.advance(saved, meta));
+  assert.equal(saved.colonists[0].task.pos, personal);
+  assert.equal(saved.colonists[1].task.pos, shared);
+  assert.ok(C.setBedOwner(saved, shared, owner.id));
+  assert.equal(C.assignedBed(saved, owner.id), shared);
+  assert.equal(C.bedOwner(saved, personal), undefined);
+  assert.ok(C.setBedOwner(saved, shared, null));
+  assert.equal(C.assignedBed(saved, owner.id), undefined);
+});
+
+test('firm paths speed up hauling without taking two steps around a corner in one tick', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let x = 0; x <= 8; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  state.tiles[camp + 1 + C.W] = { type: 'grass', variant: 0 };
+  const [carrier, ...others] = state.colonists;
+  others.forEach(c => C.setDraft(state, c.id, true));
+  carrier.pos = carrier.from = camp;
+  carrier.carry = { key: 'wood', amount: 4 };
+  carrier.task = { job: 'deliver', pos: camp + 8, path: Array.from({ length: 8 }, (_, i) => camp + i + 1) };
+  state.animals = []; state.pause = false;
+  state.threats.next = state.incidents.next = 10000;
+  const paved = JSON.parse(JSON.stringify(state)), corner = JSON.parse(JSON.stringify(state));
+  for (let x = 0; x <= 8; x++) paved.tiles[camp + x].floor = true;
+  for (let i = 0; i < 5; i++) { assert.ok(C.advance(state, meta)); assert.ok(C.advance(paved, meta)); }
+  assert.equal(state.colonists[0].pos, camp + 5);
+  assert.ok(paved.colonists[0].pos > state.colonists[0].pos);
+  corner.colonists[0].task = { job: 'deliver', pos: camp + C.W + 1, path: [camp + 1, camp + C.W + 1], stride: 1.4 };
+  assert.ok(C.advance(corner, meta));
+  assert.equal(corner.colonists[0].pos, camp + 1);
+});
+
+test('named stockpiles keep their specific food filter and reserve priority through expansion and reload', () => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), camp = engine.campPosition(state), root = camp + 2;
+  for (const pos of [root, root + 1, root + 2, camp - 2]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  assert.equal(engine.queuePlacement(state, [root, root + 1], 'stockpile'), 2);
+  const zone = engine.zoneAt(state, root);
+  assert.ok(engine.renameStockpile(state, root + 1, '  Запас   ужинов  '));
+  assert.ok(engine.setStockpileRules(state, root, 'meals', 'reserve'));
+  assert.equal(engine.editZone(state, [root + 2], zone, true), 1);
+  assert.equal(state.tiles[root + 2].stockpilePriority, 'reserve');
+  assert.equal(state.tiles[root + 2].stockpileFilter, 'meals');
+  const saved = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  engine.expandSave(saved);
+  const entry = engine.stockpileDirectory(saved).find(info => info.id === zone.id);
+  assert.equal(entry.name, 'Запас ужинов');
+  assert.equal(entry.cells, 3);
+  assert.equal(entry.priority, 'reserve');
+  assert.equal(engine.queuePlacement(saved, [root, root + 1, root + 2], 'removeStockpile'), 3);
+  assert.equal(saved.stockpileNames, undefined);
+});
+
+test('haulers separate meal and ingredient stacks and prefer regular storage to a closer reserve', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let y = -4; y <= 4; y++) for (let x = -6; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
+  const [carrier, ...others] = state.colonists;
+  for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state, carrier.id, branch, branch === 'haul' ? 1 : 0);
+  others.forEach(c => C.setDraft(state, c.id, true));
+  carrier.from = carrier.pos = camp;
+  const reserve = camp - 1, regular = camp - 3, meals = camp + 3, preserved = camp + 2 * C.W;
+  for (const [pos, filter, priority] of [[reserve, 'ingredients', 'reserve'], [regular, 'ingredients', false],
+    [meals, 'meals', false], [preserved, 'preserved', false]]) {
+    assert.equal(C.queuePlacement(state, [pos], 'stockpile'), 1);
+    assert.ok(C.setStockpileRules(state, pos, filter, priority));
+  }
+  state.animals = [];
+  state.stacks = [];
+  state.piles = [{ pos: camp + 1, key: 'berries', amount: 8 }, { pos: camp + C.W, key: 'meal', amount: 5 },
+    { pos: camp + C.W + 1, key: 'jerky', amount: 6 }];
+  state.stock.food = 25;
+  state.threats.next = state.incidents.next = 10000;
+  state.pause = false;
+  for (let i = 0; i < 38 && ![regular, meals, preserved].every(pos => C.stackAt(state, pos)); i++) assert.ok(C.advance(state, meta));
+  assert.equal(C.stackAt(state, reserve), undefined);
+  assert.equal(C.stackAt(state, regular)?.key, 'berries');
+  assert.equal(C.stackAt(state, meals)?.key, 'meal');
+  assert.equal(C.stackAt(state, preserved)?.key, 'jerky');
 });
 
 test('rain barrels distribute water from the nearest dry plots outward and freeze with inventory intact', () => {
@@ -3258,6 +3522,7 @@ test('meats stay in separate food stacks and the kitchen consumes stored meat', 
   C.expandSave(restored);
   assert.deepEqual(C.meatStock(restored), C.meatStock(s));
   restored.tiles[kitchen].type = 'kitchen';
+  restored.tick = 1;
   const before = restored.stock.food;
   until(restored, meta, live => C.mealCount(live) === 1, 12);
   assert.equal(restored.stock.food, before - 1);
@@ -3465,6 +3730,24 @@ test('priority stockpiles fill first and overflow uses a compatible standard zon
   until(state, meta, () => !worker.carry, 20);
   assert.equal(C.stackAt(state, priority).amount, 75);
   assert.deepEqual(C.stackAt(state, normal), { pos: normal, key: 'food', amount: 4 });
+});
+
+test('a later preferred stockpile takes existing cargo from a normal stockpile', () => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, ...others] = state.colonists;
+  others.forEach(person => { person.dead = true; });
+  for (const job of Object.keys(C.workTypes)) C.setWorkPriority(state, worker.id, job, job === 'haul' ? 1 : 0);
+  const normal = C.home - C.W, preferred = C.home + 2 * C.W + 1;
+  assert.equal(C.queuePlacement(state, [normal], 'stockpile'), 1);
+  assert.equal(C.queuePlacement(state, [preferred], 'stockpile'), 1);
+  assert.ok(C.setStockpileRules(state, preferred, 'materials', true));
+  state.stacks = [{ pos: normal, key: 'wood', amount: 6 }];
+  state.stock.wood = 6;
+  state.piles = [];
+  state.pause = false;
+  until(state, meta, () => C.stackAt(state, preferred)?.amount === 6, 25);
+  assert.equal(C.stackAt(state, normal), undefined);
+  assert.equal(state.stock.wood, 6);
 });
 
 test('changing a filter reroutes carried goods and moves incompatible stored stacks after reload', () => {
