@@ -162,6 +162,34 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   assert.equal(saved.tiles[kitchen].order, undefined);
 });
 
+test('a completed blueprint leaves the open construction queue while the next row stays in place', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), kitchen = camp + 3;
+  const floor = camp + 2 * C.W;
+  for (const pos of [camp + 2, kitchen, kitchen + 1, floor]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  assert.ok(C.setOrder(state, kitchen, 'kitchen'));
+  assert.ok(C.setOrder(state, floor, 'floor'));
+  Object.assign(state.tiles[kitchen], { delivered: 6, buildCost: 6, buildWork: 5 });
+  const [builder, ...others] = state.colonists;
+  builder.pos = builder.from = camp + 2;
+  builder.task = { job: 'build', pos: kitchen, path: [], project: 'kitchen', work: 5 };
+  for (const work of Object.keys(C.workTypes)) C.setWorkPriority(state, builder.id, work, work === 'build' ? 1 : 0);
+  others.forEach(person => C.setDraft(state, person.id, true));
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.stock.wood = 0;
+  state.speed = 7;
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await tap(page, 'Стройка');
+  await tap(page, 'Очередь');
+  const complete = sheet.getByRole('button', { name: /^Кухонный стол/ });
+  const waiting = sheet.getByRole('button', { name: /^Дощатый пол/ });
+  await complete.waitFor();
+  const firstRow = await waiting.elementHandle();
+  await page.locator('#play').evaluate(button => button.click());
+  await complete.waitFor({ state: 'detached' });
+  assert.equal(await waiting.evaluate((row, original) => row === original, firstRow), true);
+});
+
 test('a selected settler shows a route and the phone inspector centers its destination', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), dest = camp + 6;
   const [person] = state.colonists;
