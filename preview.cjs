@@ -10,6 +10,7 @@ const types = {
   '/audio.js': 'text/javascript; charset=utf-8',
   '/sim.js': 'text/javascript; charset=utf-8',
   '/art.js': 'text/javascript; charset=utf-8',
+  '/lighting.js': 'text/javascript; charset=utf-8',
   '/app.js': 'text/javascript; charset=utf-8',
   '/apple-touch-icon.png': 'image/png'
 };

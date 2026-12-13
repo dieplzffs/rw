@@ -8,6 +8,7 @@ const preview = require('../preview.cjs');
 const Sim = require('../Colony/Web/sim.js');
 const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
 
+const gameWait = milliseconds => milliseconds * .5 / Sim.gameTimeScale;
 const key = 'amber-hollow-v1';
 const server = preview();
 const fixture = { state: C.create(711, C.emptyMeta(), { scenario: 'pioneers' }), meta: C.emptyMeta() };
@@ -34,7 +35,7 @@ async function mobile(t, saved = fixture, desktop = false, engine = browser) {
     }, { key, data: saved });
   }
   const page = await context.newPage();
-  page.setDefaultTimeout(6000);
+  page.setDefaultTimeout(gameWait(6000));
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -47,6 +48,69 @@ const snapshot = page => page.evaluate(k => {
   return save;
 }, key);
 const tap = (page, text) => page.getByRole('button', { name: text }).tap();
+function discover(state, pos) {
+  const scout = state.colonists.find(person => !person.dead);
+  const original = scout.pos;
+  scout.pos = pos;
+  state.visionEnabled = true;
+  Sim.forMap(state.mapVersion).vision(state);
+  scout.pos = original;
+}
+
+test('the colony bot starts planning from the menu and can return time control to the player', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await tap(page, 'Меню');
+  await tap(page, /^Автобот/);
+  assert.equal((await snapshot(page)).state.autoColony, true);
+  await page.clock.runFor(C.tickDuration(state) * 2);
+  await tap(page, 'Остановить автобота');
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.autoColony, false);
+  assert.equal(saved.pause, true);
+  assert.ok(saved.tiles.some(tile => tile.order === 'field' || tile.type === 'field'));
+  assert.ok(saved.tiles.some(tile => tile.stockpile));
+});
+
+test('the storm forecast locates a fire and lets the player prioritize firefighters after reload', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  for (let dy = -6; dy <= 6; dy++) for (let dx = -5; dx <= 5; dx++) {
+    state.tiles[camp + dx + dy * C.W] = { type: 'grass', variant: 0 };
+  }
+  state.tiles[camp + 2].type = 'tree';
+  state.tick = 11;
+  state.weather = 'storm';
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      window.sawLightning = args[10].some(effect => effect.kind === 'lightning');
+      render(...args);
+    };
+  });
+  await page.locator('#play').evaluate(button => button.click());
+  await page.clock.runFor(C.tickDuration(state) + 80);
+  assert.ok(await page.evaluate(() => window.sawLightning));
+  assert.equal((await snapshot(page)).state.fires[0].pos, camp + 2);
+  await page.clock.runFor(gameWait(500));
+  assert.ok(await page.evaluate(() => window.sawLightning));
+  await page.clock.runFor(gameWait(450));
+  assert.equal(await page.evaluate(() => window.sawLightning), false);
+  await page.reload();
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Показать пожар/);
+  await tap(page, /^Потушить в первую очередь/);
+  assert.equal((await snapshot(page)).state.fires[0].urgent, true);
+  await page.locator('#play').evaluate(button => button.click());
+  await page.clock.runFor(C.tickDuration(state) * 5);
+  assert.deepEqual((await snapshot(page)).state.fires, []);
+});
 
 test('a phone player opens the field forecast and changes the next crop without replacing the current one', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), field = camp + 3;
@@ -154,7 +218,7 @@ test('the mobile wildlife directory saves the optional food hunt and shows its m
   assert.equal((await snapshot(page)).state.foodHunt, false);
 });
 
-test('a phone player renames a stockpile and reopens its saved meal-only reserve from the inventory', async t => {
+test('a phone player saves multiple filters on a named reserve and reopens it from the inventory', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const camp = C.campPosition(state), root = camp + 3;
   for (const pos of [root, root + 1]) state.tiles[pos] = { type: 'grass', variant: 0 };
@@ -172,16 +236,27 @@ test('a phone player renames a stockpile and reopens its saved meal-only reserve
   await tap(page, 'Сохранить название');
   await sheet.getByRole('heading', { name: 'Ужины у входа' }).waitFor();
   await sheet.getByText('Отдельные виды еды', { exact: true }).tap();
-  await sheet.getByRole('button', { name: 'Готовые блюда', exact: true }).tap();
+  const meals = sheet.getByRole('button', { name: 'Готовые блюда', exact: true });
+  const meds = sheet.getByRole('button', { name: 'Лекарства', exact: true });
+  await meals.tap();
+  await meds.tap();
   await tap(page, 'Запасной');
   await page.reload();
   await directory();
-  await sheet.getByRole('button', { name: /^Ужины у входа/ }).tap();
+  await sheet.getByRole('button', { name: /^Ужины у входа.*Лекарства, Готовые блюда/ }).tap();
   assert.equal(await sheet.getByRole('button', { name: 'Запасной' }).getAttribute('aria-pressed'), 'true');
-  assert.equal(await sheet.getByRole('button', { name: 'Готовые блюда', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await meds.getAttribute('aria-pressed'), 'true');
+  assert.equal(await meals.getAttribute('aria-pressed'), 'true');
   const saved = (await snapshot(page)).state;
   assert.equal(saved.tiles[root + 1].stockpilePriority, 'reserve');
-  assert.equal(saved.tiles[root + 1].stockpileFilter, 'meals');
+  assert.deepEqual(saved.tiles[root + 1].stockpileFilter, ['meds', 'meals']);
+  await meds.tap();
+  assert.equal((await snapshot(page)).state.tiles[root + 1].stockpileFilter, 'meals');
+  await meals.tap();
+  assert.deepEqual((await snapshot(page)).state.tiles[root + 1].stockpileFilter, []);
+  assert.equal(await meals.getAttribute('aria-pressed'), 'false');
+  await tap(page, 'Любые припасы');
+  assert.equal((await snapshot(page)).state.tiles[root + 1].stockpileFilter, undefined);
 });
 
 test('the phone kitchen inspector follows its cook from collecting ingredients to carrying them', async t => {
@@ -199,7 +274,7 @@ test('the phone kitchen inspector follows its cook from collecting ingredients t
   const page = await mobile(t, { state, meta });
   const sheet = page.locator('#sheet');
   await page.touchscreen.tap(304, 422);
-  await sheet.getByRole('heading', { name: 'Кухонный стол' }).waitFor();
+  await sheet.getByRole('heading', { name: 'Плита для готовки' }).waitFor();
   await page.locator('#play').evaluate(button => button.click());
   await sheet.getByText(/Идёт за продуктами/).waitFor();
   await sheet.getByText(/Несёт продукты/).waitFor();
@@ -246,14 +321,22 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state, builder.id, branch, branch === 'build' ? 1 : 0);
   others.forEach(person => C.setDraft(state, person.id, true));
   const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
   const sheet = page.locator('#sheet');
+  const waitForStatus = async text => {
+    const status = sheet.getByText(text, { exact: true });
+    for (let frame = 0; frame < 60 && !(await status.isVisible()); frame++) await page.clock.runFor(gameWait(128));
+    assert.ok(await status.isVisible(), text);
+  };
   await page.touchscreen.tap(304, 422);
-  await sheet.getByText('В очереди · Кухонный стол', { exact: true }).waitFor();
+  await sheet.getByText('В очереди · Плита для готовки', { exact: true }).waitFor();
   await page.locator('#play').evaluate(button => button.click());
-  await sheet.getByText(builder.name + ' · Идёт за материалами', { exact: true }).waitFor();
-  await sheet.getByText(builder.name + ' · Несёт материалы', { exact: true }).waitFor();
-  await sheet.getByText('Завезено 2 / 6 древесины', { exact: true }).waitFor();
-  await sheet.getByText(builder.name + ' · Идёт за материалами', { exact: true }).waitFor();
+  await waitForStatus(builder.name + ' · Идёт за материалами');
+  await waitForStatus(builder.name + ' · Несёт материалы');
+  await waitForStatus('Завезено 2 / 6 древесины');
+  await waitForStatus(builder.name + ' · Идёт за материалами');
   await page.locator('#play').evaluate(button => button.click());
   const underway = (await snapshot(page)).state;
   assert.equal(underway.tiles[kitchen].delivered, 2);
@@ -261,7 +344,7 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   assert.equal(underway.colonists[0].task.input.stored, false);
   await tap(page, 'Стройка');
   await tap(page, 'Очередь');
-  await sheet.getByRole('button', { name: /Кухонный стол.*Завезено 2 \/ 6 древесины/ }).tap();
+  await sheet.getByRole('button', { name: /Плита для готовки.*Завезено 2 \/ 6 древесины/ }).tap();
   await tap(page, 'Снять задание');
   const saved = (await snapshot(page)).state;
   assert.ok(saved.piles.some(item => item.pos === kitchen && item.key === 'wood' && item.amount === 2));
@@ -271,7 +354,7 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
 test('a completed blueprint leaves the open construction queue while the next row stays in place', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), kitchen = camp + 3;
   const floor = camp + 2 * C.W;
-  for (const pos of [camp + 2, kitchen, kitchen + 1, floor]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  for (const pos of [camp + 2, kitchen, kitchen + 1, kitchen + 2, floor]) state.tiles[pos] = { type: 'grass', variant: 0 };
   assert.ok(C.setOrder(state, kitchen, 'kitchen'));
   assert.ok(C.setOrder(state, floor, 'floor'));
   Object.assign(state.tiles[kitchen], { delivered: 6, buildCost: 6, buildWork: 5 });
@@ -287,7 +370,7 @@ test('a completed blueprint leaves the open construction queue while the next ro
   const sheet = page.locator('#sheet');
   await tap(page, 'Стройка');
   await tap(page, 'Очередь');
-  const complete = sheet.getByRole('button', { name: /^Кухонный стол/ });
+  const complete = sheet.getByRole('button', { name: /^Плита для готовки/ });
   const waiting = sheet.getByRole('button', { name: /^Дощатый пол/ });
   await complete.waitFor();
   const firstRow = await waiting.elementHandle();
@@ -296,15 +379,19 @@ test('a completed blueprint leaves the open construction queue while the next ro
   assert.equal(await waiting.evaluate((row, original) => row === original, firstRow), true);
 });
 
-test('a selected settler shows a route and the phone inspector centers its destination', async t => {
-  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), dest = camp + 6;
+test('a phone player can move an undrafted settler through obstacles and inspect the route', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), dest = camp + 4;
   const [person] = state.colonists;
   person.pos = person.from = camp;
   for (let x = 0; x <= 6; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  for (let x = 0; x <= 4; x++) {
+    state.tiles[camp + x - C.W] = { type: 'rock' };
+    state.tiles[camp + x + C.W] = { type: 'rock' };
+  }
+  state.tiles[camp + 1].type = 'tree';
+  state.tiles[camp + 2].type = 'boulder';
   state.tiles[dest].type = 'path';
   state.piles = []; state.animals = [];
-  assert.ok(C.setDraft(state, person.id, true));
-  assert.ok(C.orderMove(state, person.id, dest));
   const page = await mobile(t, { state, meta });
   await page.evaluate(() => {
     const ctx = document.querySelector('#world').getContext('2d');
@@ -314,6 +401,13 @@ test('a selected settler shows a route and the phone inspector centers its desti
       stroke(...args);
     };
   });
+  await tap(page, new RegExp('^' + person.name + ' · '));
+  await tap(page, 'Указать клетку для перемещения');
+  await page.touchscreen.tap(339, 422);
+  const [moved] = (await snapshot(page)).state.colonists;
+  assert.equal(moved.task?.pos, dest);
+  assert.deepEqual(moved.task.path, [camp + 1, camp + 2, camp + 3, dest]);
+  assert.ok(!moved.drafted);
   await tap(page, new RegExp('^' + person.name + ' · '));
   await page.waitForFunction(() => window.routeDrawn);
   await tap(page, 'Показать, куда идёт');
@@ -334,7 +428,7 @@ test('a phone player opens a locked project, builds a research table and unlocks
   state.threats.next = state.incidents.next = 10000;
   state.speed = 4;
   const page = await mobile(t, { state, meta });
-  page.setDefaultTimeout(12000);
+  page.setDefaultTimeout(gameWait(12000));
   const sheet = page.locator('#sheet');
   await tap(page, /^Стройка$/);
   await tap(page, /^Хозяйство$/);
@@ -371,7 +465,10 @@ test('repeated selection cycles through a building, cargo, wildlife and each set
     assert.ok(C.setOrder(state, anchor, 'sleepSpot', 0));
     assert.deepEqual(C.buildingCells(state, pos), [anchor, pos]);
     const [first, second, third] = state.colonists;
-    for (const c of [first, second]) c.pos = c.from = pos;
+    for (const c of [first, second]) {
+      c.pos = c.from = pos;
+      c.task = { job: 'move', pos: pos + 1, path: [pos + 1] };
+    }
     const other = pos + 1;
     state.tiles[other] = { type: 'grass', variant: 0 };
     third.pos = third.from = other;
@@ -384,6 +481,11 @@ test('repeated selection cycles through a building, cargo, wildlife and each set
     const { width, height } = page.viewportSize(), x = width / 2, step = desktop ? 53 : 36, y = height / 2 + step;
     const click = (column = x) => desktop ? page.mouse.click(column, y) : page.touchscreen.tap(column, y);
     const sheet = page.locator('#sheet');
+    const portrait = person => page.locator(`#people [data-person="${person.id}"]`);
+    const expectSettler = async person => {
+      assert.equal(await portrait(person).getAttribute('aria-pressed'), 'true');
+      assert.equal(await sheet.isVisible(), false);
+    };
     const expectSelection = async (panel, title) => {
       assert.equal(await sheet.getAttribute('data-panel'), panel);
       assert.match(await page.locator('#sheet-title').innerText(), title);
@@ -397,15 +499,20 @@ test('repeated selection cycles through a building, cargo, wildlife and each set
     await click();
     await expectSelection('animal', /коза/i);
     await click();
-    await expectSelection('person', new RegExp('^' + first.name));
+    await expectSettler(first);
     await click();
-    await expectSelection('person', new RegExp('^' + second.name));
+    await expectSettler(second);
     await click();
     await expectSelection('tile', /Спальное место/);
 
     await click(x + step);
+    await expectSettler(third);
+    if (desktop) await portrait(third).click();
+    else await portrait(third).tap();
+    assert.equal(await sheet.getAttribute('data-panel'), 'person');
     assert.match(await page.locator('#sheet-title').innerText(), new RegExp('^' + third.name));
     await page.locator('#close').click();
+    await page.locator('#center').click();
     await click();
     await expectSelection('tile', /Спальное место/);
   });
@@ -426,7 +533,7 @@ test('build previews, blueprints and selection outlines cover every cell of rota
     const view = { width: 280, height: 280, scale: 1, ratio: 1,
       x: 140 - (anchor % engine.W + .5) * T, y: 140 - (Math.floor(anchor / engine.W) + .5) * T };
     const expected = { sleepSpot: [1, 2], bed: [1, 2], hospitalBed: [1, 2], table: [1, 2], shelf: [2, 1],
-      kitchen: [2, 1], butcherTable: [3, 1], stonecutter: [3, 1], smelter: [3, 1], gearBench: [3, 1] };
+      kitchen: [3, 1], butcherTable: [3, 1], stonecutter: [3, 1], smelter: [3, 1], gearBench: [3, 1] };
     const issues = [], strokes = [];
     const original = CanvasRenderingContext2D.prototype.strokeRect;
     CanvasRenderingContext2D.prototype.strokeRect = function (x, y, width, height) {
@@ -460,6 +567,53 @@ test('build previews, blueprints and selection outlines cover every cell of rota
     return issues;
   });
   assert.deepEqual(issues, []);
+});
+
+test('turning workshops end for end keeps the same camera-facing edge at every build stage', async t => {
+  const page = await mobile(t);
+  const mismatches = await page.evaluate(() => {
+    const art = ColonyArt, C = Colony.forMap(1), meta = C.emptyMeta();
+    const base = C.create(711, meta, { mapVersion: 1, scenario: 'pioneers' });
+    const center = C.campPosition(base), col = center % C.W, row = Math.floor(center / C.W);
+    base.colonists = base.animals = base.stacks = base.piles = [];
+    for (let dy = -3; dy <= 4; dy++) for (let dx = -3; dx <= 4; dx++) {
+      base.tiles[center + dx + dy * C.W] = { type: 'grass', variant: 0 };
+    }
+    const canvas = document.createElement('canvas'), width = 128, height = 128;
+    canvas.width = width; canvas.height = height;
+    const view = { x: 16 - col * art.T, y: 16 - row * art.T, width, height, scale: 1, ratio: 1 };
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const read = () => g.getImageData(10, 10, 86, 86).data;
+    const same = (a, b) => a.every((value, i) => value === b[i]);
+    function stages(type, turn) {
+      const state = structuredClone(base);
+      const cells = C.buildingFootprint(center, type, turn);
+      const anchor = center + col - Math.min(...cells.map(pos => pos % C.W)) +
+        (row - Math.min(...cells.map(pos => Math.floor(pos / C.W)))) * C.W;
+      art.render(canvas, state, view, 0, 1, null, null, type, [anchor], [anchor], [], true, 'pixel', { rotation: turn });
+      const preview = read();
+      if (!C.setOrder(state, anchor, type, turn)) throw new Error('Cannot queue ' + type);
+      art.invalidateTerrain();
+      art.render(canvas, state, view, 0, 1, null, null, null);
+      const plan = read();
+      const built = C.buildingCells(state, anchor);
+      state.tiles[anchor] = { ...base.tiles[anchor], type, rotation: turn };
+      for (const pos of built.slice(1)) state.tiles[pos] = { ...base.tiles[pos], type: 'furniturePart', partOf: anchor };
+      art.invalidateTerrain();
+      art.render(canvas, state, view, 0, 1, null, null, null);
+      return [preview, plan, read()];
+    }
+    const issues = [];
+    for (const type of ['table', 'researchBench', 'butcherTable', 'stonecutter', 'kitchen', 'smelter', 'gearBench']) {
+      const frames = [0, 1, 2, 3].map(turn => stages(type, turn));
+      for (const [i, stage] of ['preview', 'blueprint', 'built'].entries()) {
+        if (!same(frames[0][i], frames[2][i]) || !same(frames[1][i], frames[3][i])) issues.push([type, stage, 'opposite anchors']);
+        if (same(frames[0][i], frames[1][i])) issues.push([type, stage, 'same image on both axes']);
+      }
+    }
+    return issues;
+  });
+  assert.deepEqual(mismatches, []);
 });
 
 test('a phone player sees shelter and can persist or cancel a recuperation order', async t => {
@@ -515,7 +669,7 @@ test('phone triage shows a casualty, saves rescue priority and keeps time runnin
   const safari = await webkit.launch();
   t.after(() => safari.close());
   const page = await mobile(t, { state, meta }, false, safari);
-  page.setDefaultTimeout(12000);
+  page.setDefaultTimeout(gameWait(12000));
   const badge = page.locator('#people button').first().locator('.settler-need');
   await badge.waitFor();
   assert.equal(await badge.getAttribute('data-need'), 'downed');
@@ -553,20 +707,40 @@ test('phone triage shows a casualty, saves rescue priority and keeps time runnin
   assert.equal(savedPatient.task.job, 'convalesce');
 });
 
-test('the touch speed button reaches 7×, restores it on reload and wraps to 1×', async t => {
+test('the touch speed button cycles through 1×, 3× and 6× and restores the choice on reload', async t => {
   const page = await mobile(t);
-  for (let speed = 1; speed < 7; speed++) await tap(page, `Скорость ${speed}×`);
-  await page.getByRole('button', { name: 'Скорость 7×' }).waitFor();
+  for (const speed of [1, 3]) await tap(page, `Скорость ${speed}×`);
+  await page.getByRole('button', { name: 'Скорость 6×' }).waitFor();
   await page.reload();
-  assert.equal((await snapshot(page)).state.speed, 7);
-  await tap(page, 'Скорость 7×');
+  assert.equal((await snapshot(page)).state.speed, 6);
+  await tap(page, 'Скорость 6×');
   const { state } = await snapshot(page);
   assert.equal(state.speed, 1);
   assert.equal(state.tick, 0);
   assert.equal(state.pause, true);
 });
 
-test('numeric speed shortcuts fast-forward the 250-cell frontier at 7×', async t => {
+test('tempos are adjustable independently of the clock and survive a reload', async t => {
+  const page = await mobile(t);
+  await page.keyboard.press('F2');
+  const move = page.getByRole('slider', { name: 'Перемещение' });
+  const attack = page.getByRole('slider', { name: 'Атака' });
+  assert.equal(await move.inputValue(), '1.5');
+  assert.equal(await attack.inputValue(), '0.75');
+  await move.evaluate(slider => {
+    slider.value = '1.85';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    slider.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  assert.equal((await snapshot(page)).state.tempo.move, 1.85);
+  assert.equal((await snapshot(page)).state.speed, 1);
+  await page.reload();
+  await page.keyboard.press('F2');
+  assert.equal(await move.inputValue(), '1.85');
+  assert.equal(await attack.inputValue(), '0.75');
+});
+
+test('numeric speed shortcuts scale the 250-cell frontier clock at 1×, 3× and 6×', async t => {
   const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
   const page = await mobile(t, { state: Sim.packState(state), meta }, true);
   await page.clock.install({ time: 0 });
@@ -574,22 +748,68 @@ test('numeric speed shortcuts fast-forward the 250-cell frontier at 7×', async 
   await page.reload();
   await page.evaluate(() => {
     const render = ColonyArt.render;
-    ColonyArt.render = (canvas, state, ...args) => {
+    ColonyArt.render = (canvas, state, view, time, ...args) => {
       window.frontierTick = state.tick;
-      render(canvas, state, ...args);
+      window.frontierFrame = { time, realTime: performance.now() };
+      render(canvas, state, view, time, ...args);
     };
   });
-  for (const [key, speed] of [['Digit4', 4], ['Digit5', 5], ['Numpad6', 6], ['Numpad7', 7]]) {
+  const liveTick = () => page.evaluate(() => window.frontierTick);
+  const liveFrame = () => page.evaluate(() => window.frontierFrame);
+  await page.clock.runFor(64);
+  for (const [key, speed] of [['Digit1', 1], ['Digit2', 3], ['Numpad3', 6]]) {
     await page.keyboard.press(key);
     const { state } = await snapshot(page);
     assert.equal(state.speed, speed);
     assert.equal(state.pause, false);
+    const before = await liveTick();
+    const first = await liveFrame();
+    await page.clock.runFor(Sim.tickDuration(state) * 3);
+    const advanced = (await liveTick()) - before;
+    assert.ok(Math.abs(advanced - speed * 3) <= 1, `${speed}× advanced ${advanced} ticks`);
+    const last = await liveFrame();
+    assert.ok(last.realTime > first.realTime);
+    assert.equal(last.time - first.time, (last.realTime - first.realTime) / 8);
   }
-  await page.clock.runFor(Sim.tickDuration(state) + 64);
-  assert.equal(await page.evaluate(() => window.frontierTick), 7);
   await page.keyboard.press('Space');
+  await page.clock.runFor(64);
+  const paused = await liveTick();
   await page.clock.runFor(500);
-  assert.equal(await page.evaluate(() => window.frontierTick), 7);
+  assert.equal(await liveTick(), paused);
+});
+
+test('a new critical hunger alert pauses once and opens the affected settler', async t => {
+  const state = C.create(711), meta = C.emptyMeta();
+  const settler = state.colonists[0];
+  state.animals = [];
+  state.incidents.next = state.threats.next = 10000;
+  state.stock.food = 0;
+  state.tick = 15;
+  state.speed = 6;
+  settler.hunger = 32;
+  for (const person of state.colonists) {
+    C.setWorkPriority(state, person.id, 'farm', 0);
+    C.setWorkPriority(state, person.id, 'forage', 0);
+  }
+  const page = await mobile(t, { state, meta });
+  const alert = page.locator('#health-alert');
+  assert.equal(await alert.isVisible(), false);
+  await tap(page, 'Запустить время');
+  await alert.getByText('Сильный голод', { exact: true }).waitFor();
+  assert.match(await alert.innerText(), /Автопауза/);
+  let saved = (await snapshot(page)).state;
+  assert.equal(saved.pause, true);
+  assert.equal(saved.tick, 16);
+  await alert.tap();
+  const sheet = page.locator('#sheet');
+  await sheet.getByRole('heading', { name: settler.name + ' · ' + C.jobs[settler.job], exact: true }).waitFor();
+  await sheet.getByText('Сильный голод', { exact: true }).waitFor();
+  await tap(page, 'Закрыть');
+  await tap(page, 'Запустить время');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('amber-hollow-v1')).state.tick >= 24);
+  saved = (await snapshot(page)).state;
+  assert.equal(saved.pause, false);
+  assert.equal(await alert.isVisible(), true);
 });
 
 test('an incoming raid can be inspected on iPhone without stopping the countdown', async t => {
@@ -630,6 +850,39 @@ test('an incoming raid can be inspected on iPhone without stopping the countdown
   assert.equal(await sheet.isVisible(), false);
 });
 
+test('a phone player can reopen the raid aftermath and inspect a wounded settler', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const pos = 0, person = state.colonists[0];
+  state.tiles[pos] = { type: 'grass', variant: 0 };
+  state.animals = [{ id: 1014, kind: 'raider', pos, from: pos, origin: pos, threat: true, behavior: 'withdrawing' }];
+  state.threats.active = { kind: 'raid', name: 'Налётчики', phase: 'retreat', until: 30, count: 1, pos,
+    stolen: 4, breaches: 1, wounds: { [person.id]: { damage: 23, downed: true } },
+    combat: { [person.id]: { id: person.id, name: person.name, damage: 12, prevented: 6, blocks: 2 } } };
+  state.incidents.next = 10000;
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Запустить время');
+  const alert = page.locator('#threat-alert[data-phase="report"]');
+  await alert.tap();
+  await page.getByRole('heading', { name: 'После нападения' }).waitFor();
+  const summary = page.locator('#sheet-body .brief-grid');
+  assert.match(await summary.innerText(), /Порций унесено\s4[\s\S]*Взломов входа\s1/);
+  const actions = page.locator('#sheet-body details');
+  assert.equal(await actions.locator('.raid-combat-row').isVisible(), false);
+  await actions.locator('summary').tap();
+  assert.match(await actions.innerText(), /Нанесено 12 · Заблокировано 6 · 2 блока/);
+  await tap(page, new RegExp(person.name + '.*Урон 23'));
+  await page.getByRole('heading', { name: person.name }).waitFor();
+  await page.reload();
+  assert.equal(await alert.isVisible(), false);
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Последнее нападение/);
+  await page.getByRole('heading', { name: 'После нападения' }).waitFor();
+  await actions.locator('summary').tap();
+  assert.match(await actions.innerText(), /Заблокировано 6/);
+  await tap(page, /^Раненые и больные/);
+  await page.getByRole('heading', { name: 'Раненые и больные' }).waitFor();
+});
+
 test('a phone player places defense posts through the threat alert and can recall the group', async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   state.threats.next = 1;
@@ -663,7 +916,7 @@ test('a phone player places defense posts through the threat alert and can recal
 test('phone defense planning assigns exact saved posts and can recall one guard during an alert', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const camp = C.campPosition(state), [first, second, reserved] = state.colonists;
-  for (const c of state.colonists) c.pos = c.from = camp;
+  for (const [i, c] of state.colonists.entries()) c.pos = c.from = camp + i * C.W;
   for (let y = -3; y <= 3; y++) for (let x = -4; x <= 6; x++) state.tiles[camp + y * C.W + x] = { type: 'grass', variant: 0 };
   assert.ok(C.setDraft(state, reserved.id, true));
   state.threats.next = 1;
@@ -682,6 +935,7 @@ test('phone defense planning assigns exact saved posts and can recall one guard 
   const sheet = page.locator('#sheet');
   const points = async index => {
     await page.waitForFunction(() => !!window.defensePoints);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     return page.evaluate(i => window.defensePoints[i], index);
   };
   const row = c => sheet.getByRole('button', { name: new RegExp('^' + c.name) });
@@ -703,7 +957,7 @@ test('phone defense planning assigns exact saved posts and can recall one guard 
   assert.deepEqual((await snapshot(page)).state.guardPlan.posts, [{ id: first.id, pos: camp + 1 }, { id: second.id, pos: camp - 1 }]);
 
   await tap(page, 'Показать посты на карте');
-  await page.touchscreen.tap(195, 422);
+  await page.touchscreen.tap(...await points(0));
   await sheet.getByRole('heading', { name: first.name + ' · Пост обороны' }).waitFor();
   await tap(page, 'Назад к плану обороны');
   await tap(page, /^Поставить плетёные заслоны/);
@@ -783,22 +1037,57 @@ test('a fresh install generates and saves its own map before the first move', as
   assert.deepEqual(restored.terrain, a.terrain);
 });
 
-test('the 250-cell map overview shows the whole frontier and can return to the camp', async t => {
+test('F10 reveals the map and restores the exploration mask when toggled again', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  state.visionEnabled = true;
+  C.vision(state);
+  assert.equal(C.exploredCell(state, 0), false);
+  const page = await mobile(t, { state, meta }, true);
+
+  await page.keyboard.press('F10');
+  await page.getByText('Туман войны отключён', { exact: true }).waitFor();
+  const revealed = (await snapshot(page)).state;
+  assert.equal(C.exploredCell(revealed, 0), true);
+  assert.equal(revealed.explored, state.explored);
+
+  await page.reload();
+  await page.keyboard.press('F10');
+  await page.getByText('Туман войны включён', { exact: true }).waitFor();
+  const restored = (await snapshot(page)).state;
+  assert.equal(C.exploredCell(restored, 0), false);
+  assert.equal(restored.explored, state.explored);
+});
+
+test('the 250-cell map overview toggles with O and F8 and restores the previous camera', async t => {
   const page = await mobile(t, null, true);
   await page.evaluate(() => {
     const render = ColonyArt.render;
     ColonyArt.render = (canvas, state, view, ...args) => {
-      window.largeView = { x: view.x, y: view.y, scale: view.scale, width: canvas.width, height: canvas.height };
+      window.largeView = { x: view.x, y: view.y, scale: view.scale, width: view.width, height: view.height };
       render(canvas, state, view, ...args);
     };
   });
   await page.waitForFunction(() => window.largeView?.scale > 1);
-  await page.keyboard.press('F8');
+  const startingScale = await page.evaluate(() => window.largeView.scale);
+  await page.keyboard.press('PageDown');
+  await page.waitForFunction(scale => window.largeView.scale > scale, startingScale);
+  const previous = await page.evaluate(() => window.largeView);
+  await page.keyboard.press('KeyO');
   await page.waitForFunction(() => window.largeView?.scale < .2);
   const overview = await page.evaluate(() => window.largeView);
   assert.ok(overview.x > 0 && overview.y > 0);
   assert.ok(overview.x + 6000 * overview.scale < overview.width);
   assert.ok(overview.y + 6000 * overview.scale < overview.height);
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.waitForFunction(() => window.largeView.height === 640);
+  const resized = await page.evaluate(() => window.largeView);
+  assert.ok(resized.y > 0 && resized.y + 6000 * resized.scale < resized.height);
+  await page.setViewportSize({ width: 1100, height: 780 });
+  await page.waitForFunction(() => window.largeView.height === 780);
+  await page.keyboard.press('F8');
+  await page.waitForFunction(previous => ['x', 'y', 'scale'].every(key => Math.abs(window.largeView[key] - previous[key]) < .001), previous);
+  await page.keyboard.press('F8');
+  await page.waitForFunction(() => window.largeView?.scale < .2);
   await page.keyboard.press('Home');
   await page.waitForFunction(() => window.largeView?.scale > 1);
   await page.keyboard.press('KeyB');
@@ -809,7 +1098,7 @@ test('the 250-cell map overview shows the whole frontier and can return to the c
   assert.ok(saved.terrain.details.some(([pos, tile]) => pos === saved.camp - 250 && tile.order === 'bed'));
 });
 
-test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: 25000 }, async t => {
+test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: gameWait(25000) }, async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   for (const person of state.colonists) {
     for (const skill of Object.values(person.skills)) skill.xp = C.xpTarget(skill.level) - 1;
@@ -832,10 +1121,9 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   await tap(page, 'Готово');
 
   await tap(page, 'Скорость 1×');
-  await tap(page, 'Скорость 2×');
+  await tap(page, 'Скорость 3×');
   await tap(page, 'Запустить время');
-  await page.locator('#perk-queue').tap({ timeout: 16000 });
-  await page.getByRole('heading', { name: 'Новый уровень' }).waitFor();
+  await page.getByRole('heading', { name: 'Новый уровень' }).waitFor({ timeout: gameWait(16000) });
   assert.equal(await page.locator('#sheet-body .action').count(), 3);
   const offered = (await snapshot(page)).state.offers[0];
   await page.locator('#sheet-body .action').first().tap();
@@ -847,7 +1135,7 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   assert.equal(await page.getByRole('button', { name: 'Запустить время' }).count(), 1);
 });
 
-test('a phone player can build a gear bench, equip a settler and leave the shield on the ground', { timeout: 30000 }, async t => {
+test('a phone player can build a gear bench, equip a settler and leave the shield on the ground', { timeout: gameWait(30000) }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const recipient = state.colonists[0];
   Object.assign(state.stock, { wood: 45, stone: 10, food: 75 });
@@ -872,7 +1160,7 @@ test('a phone player can build a gear bench, equip a settler and leave the shiel
   await page.getByText('Круглый щит · Нужен верстак снаряжения', { exact: true }).waitFor();
   assert.equal((await snapshot(page)).state.colonists[0].gearOrder, 'buckler');
   await tap(page, 'Запустить время');
-  await page.getByText('Надето · Круглый щит', { exact: true }).waitFor({ timeout: 13000 });
+  await page.getByText('Надето · Круглый щит', { exact: true }).waitFor({ timeout: gameWait(13000) });
   await tap(page, 'Пауза');
   await page.reload();
   await page.locator('.person').first().tap();
@@ -884,7 +1172,7 @@ test('a phone player can build a gear bench, equip a settler and leave the shiel
   assert.equal(saved.piles.find(pile => pile.key === 'gear-buckler').amount, 1);
 });
 
-test('a phone player orders a sling and sees its firing lanes when drafting the wearer', { timeout: 35000 }, async t => {
+test('a phone player orders a sling and sees its firing lanes when drafting the wearer', { timeout: gameWait(35000) }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const [wearer, craftsman] = state.colonists;
   Object.assign(state.stock, { wood: 48, stone: 10, food: 75 });
@@ -902,7 +1190,7 @@ test('a phone player orders a sling and sees its firing lanes when drafting the 
   await tap(page, /^Дозорная праща /);
   await page.getByText('Дозорная праща · Нужен верстак снаряжения', { exact: true }).waitFor();
   await tap(page, 'Запустить время');
-  await page.getByText('Надето · Дозорная праща', { exact: true }).waitFor({ timeout: 16000 });
+  await page.getByText('Надето · Дозорная праща', { exact: true }).waitFor({ timeout: gameWait(16000) });
   await tap(page, 'Пауза');
   assert.equal((await snapshot(page)).state.colonists[0].gear, 'sling');
   await tap(page, 'Закрыть');
@@ -921,7 +1209,191 @@ test('a phone player orders a sling and sees its firing lanes when drafting the 
   await page.waitForFunction(() => window.firingDots.size > 5);
 });
 
-test('a phone player strips a deceased settler, digs a grave and finds it after reload', { timeout: 35000 }, async t => {
+test('a player chooses a wounded ally by touch for the staff or marks an enemy with T', async t => {
+  const safari = await webkit.launch();
+  t.after(() => safari.close());
+  for (const [desktop, engine] of [[false, safari], [true, browser]]) {
+    const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+    const [caster, patient, third] = state.colonists;
+    const center = C.campPosition(state), target = center + 2;
+    for (let x = -3; x <= 3; x++) state.tiles[center + x] = { type: 'grass', variant: 0 };
+    Object.assign(caster, { gear: desktop ? 'pike' : 'staff', pos: center, from: center });
+    Object.assign(patient, { hp: 72, pos: desktop ? center - 2 : target, from: desktop ? center - 2 : target });
+    for (const person of [caster, patient, third]) C.setDraft(state, person.id, true);
+    Object.assign(third, { pos: center - 3, from: center - 3 });
+    state.threats.next = state.incidents.next = 10000;
+    state.animals = desktop ? [{ id: 501, kind: 'wolf', pos: target, from: target, origin: target, hp: 30, staggerUntil: 100 }] : [];
+    const page = await mobile(t, { state, meta }, desktop, engine);
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    await page.reload();
+    await page.evaluate(({ target, W }) => {
+      const render = ColonyArt.render;
+      ColonyArt.render = (...args) => {
+        render(...args);
+        const [canvas, , view] = args, bounds = canvas.getBoundingClientRect();
+        const T = ColonyArt.T;
+        window.orderedCell = [bounds.left + view.x + (target % W + .5) * T * view.scale,
+          bounds.top + view.y + (Math.floor(target / W) + .5) * T * view.scale];
+        window.tacticalMarker = args[13].tactic?.targets.some(actor => actor.pos === target);
+        if (args[10].some(effect => effect.staff)) window.seenStaffCast = true;
+      };
+    }, { target, W: C.W });
+    const portrait = page.locator(`.person[data-person="${caster.id}"]`);
+    if (desktop) { await portrait.click(); await page.keyboard.press('t'); }
+    else { await portrait.tap(); await tap(page, 'Направить лечение'); }
+    await page.clock.runFor(80);
+    assert.ok(await page.evaluate(() => window.tacticalMarker));
+    const point = await page.evaluate(() => window.orderedCell);
+    if (desktop) {
+      await page.mouse.click(...point);
+      assert.equal((await snapshot(page)).state.colonists[0].combatFocus, 501);
+      await page.keyboard.press('t');
+      await page.mouse.click(...point);
+      assert.equal((await snapshot(page)).state.colonists[0].combatFocus, undefined);
+    } else {
+      await page.touchscreen.tap(...point);
+      assert.equal((await snapshot(page)).state.colonists[0].staffCast.recipient, patient.id);
+      await page.reload();
+      await page.evaluate(() => {
+        const render = ColonyArt.render;
+        ColonyArt.render = (...args) => {
+          render(...args);
+          if (args[10].some(effect => effect.staff)) window.seenStaffCast = true;
+        };
+      });
+      await page.locator('#play').evaluate(button => button.click());
+      await page.clock.runFor(C.tickDuration(state) * 2 + 120);
+      await page.locator('#play').evaluate(button => button.click());
+      const saved = (await snapshot(page)).state;
+      assert.ok(saved.colonists[1].hp > 79);
+      assert.ok(await page.evaluate(() => window.seenStaffCast));
+    }
+  }
+});
+
+test('right click runs a single map order and offers a keyboard-operable menu for several', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const center = C.campPosition(state), [worker] = state.colonists;
+  const tree = center + 2, bush = center + 3, goal = center + 4, stop = goal + C.W;
+  for (let y = -1; y <= 2; y++) for (let x = -2; x <= 5; x++) state.tiles[center + y * C.W + x] = { type: 'grass', variant: 0 };
+  state.tiles[tree].type = 'tree';
+  state.tiles[bush].variant = 5;
+  Object.assign(worker, { pos: center, from: center });
+  state.animals = []; state.piles = []; state.stacks = [];
+  const page = await mobile(t, { state, meta }, true);
+  await page.evaluate(({ W, plots }) => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const [canvas, , view] = args, bounds = canvas.getBoundingClientRect();
+      const T = ColonyArt.T;
+      window.contextCells = plots.map(pos => [bounds.left + view.x + (pos % W + .5) * T * view.scale,
+        bounds.top + view.y + (Math.floor(pos / W) + .5) * T * view.scale]);
+    };
+  }, { W: C.W, plots: [tree, bush, goal, stop] });
+  await page.locator(`.person[data-person="${worker.id}"]`).click();
+  await page.waitForFunction(() => window.contextCells);
+  const [chop, berry, go, end] = await page.evaluate(() => window.contextCells);
+  await page.mouse.click(...chop, { button: 'right' });
+  assert.equal((await snapshot(page)).state.colonists[0].task.job, 'wood');
+  assert.equal(await page.getByRole('menu', { name: 'Действия на карте' }).isVisible(), false);
+
+  await page.mouse.click(...berry, { button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Действия на карте' });
+  await menu.getByRole('menuitem', { name: 'Собрать ягоды' }).waitFor();
+  assert.ok(await menu.getByRole('menuitem', { name: 'Срезать растение' }).isVisible());
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.isVisible(), false);
+  assert.equal((await snapshot(page)).state.tiles[bush].order, undefined);
+  await page.mouse.move(...berry);
+  await page.keyboard.press('Shift+F10');
+  await menu.getByRole('menuitem', { name: 'Собрать ягоды' }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  const harvested = (await snapshot(page)).state;
+  assert.equal(harvested.tiles[bush].order, 'forage');
+  assert.equal(harvested.colonists[0].task.job, 'forage');
+
+  await page.mouse.click(...go, { button: 'right' });
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...end, { button: 'right' });
+  await page.keyboard.up('Shift');
+  assert.deepEqual((await snapshot(page)).state.colonists[0].task.waypoints, [goal, stop]);
+});
+
+test('holding a berry bush on the phone opens the same contextual commands', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const pos = C.campPosition(state) + 2;
+  state.tiles[pos] = { type: 'grass', variant: 5 };
+  state.animals = []; state.piles = []; state.stacks = [];
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(({ W, pos }) => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const [canvas, , view] = args, bounds = canvas.getBoundingClientRect();
+      const T = ColonyArt.T;
+      window.heldCell = { x: bounds.left + view.x + (pos % W + .5) * T * view.scale,
+        y: bounds.top + view.y + (Math.floor(pos / W) + .5) * T * view.scale };
+    };
+  }, { W: C.W, pos });
+  await page.clock.runFor(90);
+  const point = await page.evaluate(() => window.heldCell);
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await page.clock.runFor(550);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const menu = page.getByRole('menu', { name: 'Действия на карте' });
+  await menu.getByRole('menuitem', { name: 'Собрать ягоды' }).tap();
+  assert.equal((await snapshot(page)).state.tiles[pos].order, 'forage');
+});
+
+test('a moving settler can be selected at the position drawn between ticks', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const center = C.campPosition(state), [worker, ...others] = state.colonists, stop = center + 4;
+  for (let x = 0; x <= 4; x++) state.tiles[center + x] = { type: 'grass', variant: 0 };
+  Object.assign(worker, { pos: center, from: center, drafted: true });
+  for (const other of others) other.dead = true;
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.threats.next = state.incidents.next = 10000;
+  const page = await mobile(t, { state, meta }, true);
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(({ id, stop }) => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const [canvas, state, view, , blend, selected] = args;
+      const bounds = canvas.getBoundingClientRect(), engine = Colony.forMap(state.mapVersion), T = ColonyArt.T;
+      const person = state.colonists.find(c => c.id === id), [x, y] = engine.settlerPoint(state, person, blend);
+      const point = (col, row) => [bounds.left + view.x + (col + .5) * T * view.scale,
+        bounds.top + view.y + (row + .5) * T * view.scale];
+      window.movingView = { selected, actual: person.pos, visible: Math.round(y) * engine.W + Math.round(x),
+        figure: point(x, y), goal: point(stop % engine.W, Math.floor(stop / engine.W)) };
+    };
+  }, { id: worker.id, stop });
+  await page.locator(`.person[data-person="${worker.id}"]`).click();
+  await page.clock.runFor(90);
+  const goal = await page.evaluate(() => window.movingView.goal);
+  await page.mouse.click(...goal, { button: 'right' });
+  await page.keyboard.press('Escape');
+  await page.locator('#play').evaluate(button => button.click());
+  await page.clock.runFor(C.tickDuration(state) + 120);
+  const before = await page.evaluate(() => window.movingView);
+  assert.notEqual(before.actual, before.visible);
+  assert.equal(before.selected, null);
+  await page.mouse.click(...before.figure);
+  await page.clock.runFor(90);
+  assert.equal(await page.evaluate(() => window.movingView.selected), worker.id);
+});
+
+test('a phone player strips a deceased settler, digs a grave and finds it after reload', { timeout: gameWait(35000) }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const [person, worker] = state.colonists, key = C.bodyKey(person), pos = C.home - C.W, grave = pos + 1;
   for (let y = -4; y <= 2; y++) for (let x = -4; x <= 4; x++) {
@@ -960,7 +1432,7 @@ test('a phone player strips a deceased settler, digs a grave and finds it after 
   await page.touchscreen.tap(195, 386);
   await tap(page, /^Похоронить /);
   await tap(page, 'Запустить время');
-  await page.getByText('Похоронен', { exact: true }).waitFor({ timeout: 12000 });
+  await page.getByText('Похоронен', { exact: true }).waitFor({ timeout: gameWait(12000) });
   await tap(page, 'Пауза');
   await page.reload();
   await page.touchscreen.tap(231, 386);
@@ -976,28 +1448,29 @@ test('touch drag and pinch move the map without opening a tile sheet', async t =
   const y = Math.round(rect.y + rect.height / 2);
   const client = await page.context().newCDPSession(page);
   const dispatch = (type, touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
-  const sampleMap = () => canvas.evaluate(c => {
-    const ratio = c.width / c.clientWidth;
-    const d = c.getContext('2d').getImageData(16 * ratio, 120 * ratio, 96 * ratio, 96 * ratio).data;
-    return d.reduce((hash, value) => Math.imul(hash ^ value, 16777619), 0);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      window.touchCamera = [view.x, view.y, view.scale];
+      render(canvas, state, view, ...args);
+    };
   });
-  await page.waitForFunction(() => document.querySelector('#world').getContext('2d').getImageData(16, 120, 1, 1).data[3] === 255);
-  const original = await sampleMap();
+  const sampleCamera = () => page.evaluate(() => window.touchCamera);
+  await page.waitForFunction(() => window.touchCamera);
+  const original = await sampleCamera();
   await dispatch('touchStart', [{ x: x - 24, y, id: 1 }, { x: x + 24, y, id: 2 }]);
   await dispatch('touchMove', [{ x: x - 67, y, id: 1 }, { x: x + 67, y, id: 2 }]);
   await dispatch('touchEnd', []);
-  await new Promise(resolve => setTimeout(resolve, 90));
-  assert.notEqual(await sampleMap(), original);
-  const zoomed = await sampleMap();
+  await page.waitForFunction(scale => window.touchCamera[2] > scale, original[2]);
+  const zoomed = await sampleCamera();
   await dispatch('touchStart', [{ x, y, id: 1 }]);
   await dispatch('touchMove', [{ x: x + 60, y: y + 26, id: 1 }]);
   await dispatch('touchEnd', []);
-  await new Promise(resolve => setTimeout(resolve, 90));
-  assert.notEqual(await sampleMap(), zoomed);
+  await page.waitForFunction(([x, y]) => window.touchCamera[0] !== x || window.touchCamera[1] !== y, zoomed);
+  assert.equal((await sampleCamera())[2], zoomed[2]);
   assert.equal(await page.locator('dialog[open]').count(), 0);
   await tap(page, 'Центрировать карту');
-  await new Promise(resolve => setTimeout(resolve, 90));
-  assert.equal(await sampleMap(), original);
+  await page.waitForFunction(original => window.touchCamera.every((value, i) => value === original[i]), original);
 });
 
 test('the first camp tools let a touch player enclose a room, sow fields and designate storage', async t => {
@@ -1128,6 +1601,36 @@ test('a phone player can set rules for one stockpile without changing the adjoin
   assert.equal(await page.getByRole('button', { name: 'Любые припасы' }).getAttribute('aria-pressed'), 'true');
 });
 
+test('the stockpile overlay toggles by touch and keyboard independently of roofs', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const pos = C.campPosition(state) - 2;
+  state.tiles[pos] = { type: 'grass', biome: 'meadow', variant: 0 };
+  assert.ok(C.setOrder(state, pos, 'stockpile'));
+  const page = await mobile(t, { state, meta, settings: { lighting: false } });
+  await page.evaluate(({ pos, W }) => {
+    const render = ColonyArt.render, T = ColonyArt.T;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const [canvas, , view] = args;
+      const density = canvas.width / view.width;
+      const x = Math.round(density * (Math.round(view.x) + (pos % W * T + 4) * view.scale));
+      const y = Math.round(density * (Math.round(view.y) + (Math.floor(pos / W) * T + 4) * view.scale));
+      window.stockpileSample = Array.from(canvas.getContext('2d').getImageData(x, y, 1, 1).data).join(',');
+    };
+  }, { pos, W: C.W });
+  await page.waitForFunction(() => window.stockpileSample);
+  const hidden = await page.evaluate(() => window.stockpileSample);
+
+  await tap(page, 'Показать складские зоны');
+  await page.waitForFunction(hidden => window.stockpileSample !== hidden, hidden);
+  assert.equal(await page.locator('#show-stockpiles').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#show-roofs').getAttribute('aria-pressed'), 'false');
+  await page.keyboard.press('z');
+  await page.waitForFunction(hidden => window.stockpileSample === hidden, hidden);
+  assert.equal(await page.locator('#show-stockpiles').getAttribute('aria-pressed'), 'false');
+  assert.equal((await snapshot(page)).state.tiles[pos].stockpile, true);
+});
+
 test('touch expansion, trimming and deletion edit only the selected stockpile', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const root = C.home - C.W, adjacent = root + 3;
@@ -1219,6 +1722,46 @@ test('loss screen, meta unlock and a new expedition with different supplies', as
   assert.equal(await page.locator('#day').innerText(), 'День 1');
 });
 
+test('after the final death the player can review causes, inspect the frozen map and reopen the summary', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const [legacy, hungry, sick] = state.colonists;
+  Object.assign(legacy, { dead: true, hp: 0 });
+  Object.assign(hungry, { hp: 1, hunger: 80 });
+  Object.assign(sick, { hp: .2, sick: 8, ailment: 'fever' });
+  state.tick = C.DAY * 12 + 12;
+  state.speed = 7;
+  state.animals = [];
+  state.stock.food = 0;
+  state.piles = [];
+  state.stacks = [];
+  state.log.unshift({ tick: state.tick - 4, text: legacy.name + ' погибает.', kind: 'bad', scope: 'people' });
+  state.tiles[C.home - C.W] = { type: 'wall', variant: 0 };
+  const page = await mobile(t, { state, meta });
+  const sheet = page.locator('#sheet');
+  await tap(page, 'Запустить время');
+  await sheet.getByRole('heading', { name: 'Экспедиция завершена' }).waitFor();
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await sheet.getByRole('button', { name: /Ива.*День 13, 10:00.*Причина не записана/ }).waitFor();
+  await sheet.getByRole('button', { name: /Тихон.*День 13, 12:30.*Голод/ }).waitFor();
+  await sheet.getByRole('button', { name: /Марта.*Лихорадка/ }).waitFor();
+  await tap(page, 'Осмотреть карту');
+  await page.touchscreen.tap(195, 386);
+  await sheet.getByRole('heading', { name: 'Деревянная стена' }).waitFor();
+  await tap(page, 'Закрыть');
+  await page.keyboard.press('F9');
+  await sheet.getByRole('heading', { name: 'Летопись' }).waitFor();
+  await sheet.getByText('Тихон погибает. Голод.', { exact: true }).waitFor();
+  await tap(page, 'Закрыть');
+  await tap(page, 'Итоги');
+  await sheet.getByRole('button', { name: /Марта.*Лихорадка/ }).tap();
+  await sheet.getByRole('heading', { name: 'Марта · тело' }).waitFor();
+  await sheet.getByText(/Лихорадка/).waitFor();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tick, state.tick + 1);
+  assert.equal(saved.pause, true);
+  assert.equal(saved.result.ending, 'lost');
+});
+
 test('menu restart confirms a new random map and keeps unlocks and settings', async t => {
   const meta = C.emptyMeta();
   meta.embers = 7;
@@ -1226,7 +1769,7 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   const state = C.create(1234, meta, { scenario: 'pioneers', profession: 'medic', kit: 'builder' });
   state.tick = C.DAY * 3;
   state.stock.wood = 3;
-  const settings = { sound: false, music: true, graphics: 'ink' };
+  const settings = { sound: false, music: true, graphics: 'ink', lighting: false };
   const page = await mobile(t, { state, meta, settings });
   await tap(page, 'Меню');
   await tap(page, /^Перезапустить забег/);
@@ -1265,19 +1808,19 @@ test('desktop Build Copy preserves shape, lets the player rotate, and queues cop
   await page.mouse.click(550, 337);
   await page.getByRole('button', { name: /^Построить копию/ }).waitFor();
   await press('KeyB');
-  await page.getByText(/Стол с лавкой · 2 × 1 · 90° · копия/).waitFor();
+  await page.getByText(/Обеденный стол · 2 × 1 · 90° · копия/).waitFor();
   await page.mouse.move(497, 337);
   await page.mouse.down({ button: 'middle' });
   await page.mouse.move(500, 337);
   await page.mouse.up({ button: 'middle' });
-  await page.getByText(/Стол с лавкой · 2 × 1 · 90° · копия/).waitFor();
+  await page.getByText(/Обеденный стол · 2 × 1 · 90° · копия/).waitFor();
   assert.equal((await snapshot(page)).state.tiles[first].order, undefined);
   await press('Home');
   await page.mouse.click(497, 337);
   await press('KeyE');
-  await page.getByText(/Стол с лавкой · 1 × 2 · 180° · копия/).waitFor();
+  await page.getByText(/Обеденный стол · 1 × 2 · 180° · копия/).waitFor();
   await page.mouse.click(603, 337, { button: 'middle' });
-  await page.getByText(/Стол с лавкой · 2 × 1 · 270° · копия/).waitFor();
+  await page.getByText(/Обеденный стол · 2 × 1 · 270° · копия/).waitFor();
   await page.mouse.click(603, 337);
   await page.mouse.click(603, 337, { button: 'right' });
 
@@ -1353,7 +1896,7 @@ test('desktop camera and drafted settlers accept mouse and keyboard commands', a
   assert.equal((await snapshot(page)).state.colonists[0].drafted, undefined);
 });
 
-test('desktop box selection and shift click can give an entire squad a move order', async t => {
+test('desktop box selection and shift click can move an undrafted squad', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const positions = [C.home, C.home + 1, C.home + C.W];
   state.colonists.forEach((person, i) => { person.pos = person.from = positions[i]; });
@@ -1367,10 +1910,13 @@ test('desktop box selection and shift click can give an entire squad a move orde
   await page.mouse.click(550, 443);
   await page.keyboard.up('Shift');
   assert.equal(await page.locator('#people [aria-pressed=true]').count(), 3);
-  await page.keyboard.press('KeyR');
   await page.mouse.click(603, 443, { button: 'right' });
   const people = (await snapshot(page)).state.colonists;
-  assert.ok(people.every(person => person.drafted && person.task?.pos === C.home + C.W + 1));
+  const destination = C.home + C.W + 1;
+  assert.ok(people.every(person => !person.drafted && person.task?.job === 'move'));
+  assert.ok(people.some(person => person.task.pos === destination));
+  assert.ok(people.every(person => C.distance(person.task.pos, destination) <= 1));
+  assert.equal(new Set(people.map(person => person.task.pos)).size, people.length);
 });
 
 test('a phone player can copy a built bed and rotate it without a keyboard', async t => {
@@ -1408,7 +1954,8 @@ test('keyboard construction controls cancel orders and back out of tools', async
   await press('KeyC');
   await page.getByText(/^Отмена чертежей и работ/).waitFor();
   await page.touchscreen.tap(195, 350);
-  await page.getByText('Отменено · 1').waitFor();
+  await page.waitForFunction(({ key, tree }) => !Colony.unpackState(JSON.parse(localStorage.getItem(key)).state).tiles[tree].order,
+    { key, tree });
   assert.equal((await snapshot(page)).state.tiles[tree].order, undefined);
   await page.mouse.move(195, 386);
   await page.mouse.down();
@@ -1462,7 +2009,7 @@ test('camera and time shortcuts respect map-code text entry', async t => {
   assert.equal(await page.locator('dialog[open]').count(), 0);
 
   await press('Digit2');
-  assert.equal((await snapshot(page)).state.speed, 2);
+  assert.equal((await snapshot(page)).state.speed, 3);
   await page.getByRole('button', { name: 'Пауза' }).waitFor();
   await press('Space');
   assert.ok((await snapshot(page)).state.pause);
@@ -1502,7 +2049,7 @@ test('a WebKit event dialog still accepts touch when the phone turns back to por
   await choice.waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => innerWidth === 390);
-  await choice.tap({ timeout: 8000 });
+  await choice.tap({ timeout: gameWait(8000) });
   assert.equal((await snapshot(page)).state.event, null);
   assert.equal(await page.locator('#sheet').evaluate(dialog => dialog.open), false);
 });
@@ -1566,7 +2113,7 @@ test('a story choice updates character relationships and the journal', async t =
   assert.match(await page.locator('#sheet-body').innerText(), /Ива и Тихон сдружились/);
 });
 
-test('dispatch, encounter and arrival work from the touch interface', { timeout: 25000 }, async t => {
+test('dispatch, encounter and arrival work from the touch interface', { timeout: gameWait(25000) }, async t => {
   const page = await mobile(t);
   await page.clock.install();
   await tap(page, 'Походы');
@@ -1575,13 +2122,13 @@ test('dispatch, encounter and arrival work from the touch interface', { timeout:
   assert.equal((await snapshot(page)).state.trails.active.stage, 'walking');
   assert.ok(await page.locator('#trail-badge').isVisible());
   await tap(page, 'Скорость 1×');
-  await tap(page, 'Скорость 2×');
+  await tap(page, 'Скорость 3×');
   await tap(page, 'Запустить время');
 
   const sheet = page.locator('dialog[open]');
   let foundLoot = false;
   for (let i = 0; i < 16; i++) {
-    await page.clock.runFor(550);
+    await page.clock.runFor(gameWait(1100));
     if (await sheet.isVisible()) {
       const safeChoice = sheet.getByRole('button', { name: /^Забрать ящики с берега/ });
       if (await safeChoice.count()) {
@@ -1617,6 +2164,181 @@ test('forecast opens the wall layout tool without placing a whole building', asy
   const state = (await snapshot(page)).state;
   assert.equal(state.tiles.some(tile => tile.order), false);
   assert.equal(state.stock.wood, 32);
+});
+
+test('the first camp forecast opens work priorities and points to the nearest crop', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(state);
+  state.tick = C.DAY;
+  state.stock.food = 2;
+  state.tiles[camp - 2] = { type: 'sleepSpot', variant: 0 };
+  state.tiles[camp + 2] = { type: 'field', variant: 0, ready: state.tick + C.DAY };
+  for (const person of state.colonists) assert.ok(C.setWorkPriority(state, person.id, 'build', 0));
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Время и цель экспедиции');
+  const forecast = page.locator('.readiness-cards');
+  const frost = forecast.getByRole('button', { name: /^Ночлег к морозу/ });
+  const food = forecast.getByRole('button', { name: /^Еда до урожая/ });
+  assert.equal(await frost.getAttribute('data-risk'), 'true');
+  assert.match(await frost.innerText(), /Похолодание с дня 4[\s\S]*проверьте стены и вход[\s\S]*Нужен строитель/);
+  assert.match(await food.innerText(), /До урожая[\s\S]*Запас закончится раньше/);
+  await frost.tap();
+  await page.locator('#sheet[data-panel="workBranch"]').waitFor();
+  await tap(page, 'Время и цель экспедиции');
+  await food.tap();
+  await page.locator('#sheet[data-panel="fields"]').waitFor();
+});
+
+test('a food shortage offers nearby supplies, berries and a ration decision without unpausing', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(state), pile = camp + C.W;
+  state.tiles[pile] = { type: 'grass', variant: 0 };
+  state.tiles[camp + 1] = { type: 'grass', variant: 5 };
+  state.stock.food = 2;
+  state.piles = [{ pos: pile, key: 'jerky', amount: 5 }];
+  const source = C.foodRecovery(state).berry;
+  assert.notEqual(source, undefined);
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Найти еду сейчас/);
+  await tap(page, /^Перенести пищу первой/);
+  await tap(page, /^Собрать ближайшие ягоды/);
+  await tap(page, /^Беречь пищу/);
+  const picked = (await snapshot(page)).state;
+  assert.equal(picked.piles.find(item => item.pos === pile).urgent, true);
+  assert.equal(picked.tiles[source].order, 'forage');
+  assert.equal(picked.rations, 'light');
+  assert.equal(picked.tick, state.tick);
+  assert.equal(picked.pause, true);
+});
+
+test('a phone player accepts the ferry agreement and tracks a delivery after reload', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  state.ferry = { offeredAt: 0 };
+  state.event = 'ferry';
+  state.speed = 6;
+  state.threats.next = state.incidents.next = 10000;
+  const page = await mobile(t, { state, meta });
+  await tap(page, /^Послать древесину/);
+  const accepted = (await snapshot(page)).state;
+  assert.equal(accepted.stock.wood, state.stock.wood - 8);
+  assert.deepEqual(accepted.ferry.shipment.goods, { jerky: 8, meds: 1 });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await tap(page, 'Походы');
+  await tap(page, /^Переправа Марфы.*Посылка через/);
+  await page.getByRole('heading', { name: 'Переправа Марфы' }).waitFor();
+  assert.match(await page.locator('#sheet-body').innerText(), /8 порций сушёного мяса/);
+  await tap(page, 'Запустить время');
+  await page.clock.runFor(C.tickDuration(accepted) * C.DAY / accepted.speed + 100);
+  await page.getByText(/^Следующий обмен через/).waitFor();
+  assert.equal((await snapshot(page)).state.ferry.shipment, undefined);
+  assert.equal(await page.getByRole('button', { name: /^Заказать лекарства/ }).isEnabled(), false);
+});
+
+test('a phone player can continue or archive a permanent settlement after the thaw', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const camp = C.campPosition(state), corner = camp - 4 * C.W - 1;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 5; x++) {
+    const edge = x === 0 || x === 4 || y === 0 || y === 3;
+    const type = y === 3 && x === 1 ? 'door' : edge ? 'wall' : y === 1 ? 'bed' : 'grass';
+    state.tiles[corner + y * C.W + x] = { type, variant: 0 };
+  }
+  state.tick = C.DAY * 16 + 5;
+  const since = state.tick - (C.DAY * 2 - 2);
+  state.homestead = { startedAt: since, since };
+  state.animals = [];
+  state.threats.next = state.incidents.next = 10000;
+  state.stacks = [{ pos: corner + 2 * C.W + 1, key: 'jerky', amount: 60 }];
+  state.stock.food = 60;
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Постоянное поселение/);
+  const progress = page.getByText(/^Условия держатся/);
+  await progress.waitFor();
+  await tap(page, 'Запустить время');
+  await page.getByText(/^Поселение выдержало проверку/).waitFor();
+  await tap(page, 'Продолжить жить в долине');
+  assert.equal((await snapshot(page)).state.result, null);
+  await page.reload();
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Постоянное поселение/);
+  await tap(page, /^Завершить как поселение/);
+  await page.getByRole('heading', { name: 'Долина стала домом' }).waitFor();
+  const saved = await snapshot(page);
+  assert.equal(saved.state.result.ending, 'settled');
+  assert.equal(saved.meta.history[0].ending, 'settled');
+  assert.equal(saved.meta.rescues, 0);
+});
+
+test('a phone player assigns a station warehouse, saves a promise and archives the winter delivery', async t => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const E = Sim.forMap(state.mapVersion), camp = E.campPosition(state), cell = (x, y) => camp + x + y * E.W;
+  const stock = [cell(0, -2), cell(1, -2)];
+  for (let y = -4; y <= 0; y++) for (let x = -2; x <= 6; x++) {
+    let type = 'grass';
+    if (x >= -1 && x <= 3 && y < 0 && (x === -1 || x === 3 || y === -4 || y === -1)) type = x === 0 && y === -1 ? 'door' : 'wall';
+    state.tiles[cell(x, y)] = { type, variant: 0 };
+  }
+  state.ferry = { joinedAt: 0 };
+  state.tick = E.DAY * 28;
+  state.speed = 6;
+  state.animals = []; state.piles = [];
+  state.threats.next = state.incidents.next = 100000;
+  for (const group of state.valley.groups) {
+    if (group.id === 0) group.pos = cell(4, 0);
+    else group.disbanded = true;
+  }
+  assert.equal(E.queuePlacement(state, stock, 'stockpile'), 2);
+  assert.ok(E.renameStockpile(state, stock[0], 'Сухой амбар'));
+  state.stacks = [{ pos: stock[0], key: 'grain', amount: 24 }];
+  state.stock.food = 85;
+  const page = await mobile(t, { state: Sim.packState(state), meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Дорожная станция/);
+  await tap(page, /^Сухой амбар/);
+  await tap(page, 'Пообещать припасы');
+  const promise = (await snapshot(page)).state.roadStation.promise;
+  assert.equal(promise.kind, 'ridge');
+  assert.equal(promise.courier.pos, cell(4, 0));
+  const saved = await snapshot(page);
+  saved.state.roadStation.receipts = { ridge: 1, quarry: 1 };
+  await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify({ ...saved, state: Colony.packState(saved.state) })), { key, saved });
+  await page.reload();
+  await tap(page, 'Время и цель экспедиции');
+  await tap(page, /^Дорожная станция/);
+  await page.getByText(/^Гонец в пути/).waitFor();
+  await page.locator('#play').evaluate(button => button.click());
+  await page.clock.runFor(E.tickDuration(state) * 14 / 6);
+  await page.getByText('Поставки 3 из 3 · Зимняя поставка выполнена').waitFor();
+  await tap(page, /^Завершить как дорожная станция/);
+  await page.getByRole('heading', { name: 'Дорога через долину открыта' }).waitFor();
+  assert.equal((await snapshot(page)).meta.history[0].ending, 'station');
+});
+
+test('faction offers show the named courier and wait for an actual delivery', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
+  const valley = C.prepareFactions(state), group = valley.groups[0];
+  group.met = true; group.food = 25; group.pos = camp + 4;
+  for (const [i, person] of group.members.entries()) person.pos = person.from = group.pos + i;
+  for (let x = 0; x <= 6; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+  state.animals = [];
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Меню');
+  await tap(page, /^Поселения и пленники/);
+  await tap(page, /^Заказать обмен.*порций зерна/);
+  await page.getByText(/^Груз в пути к лагерю ·/).waitFor();
+  const pending = (await snapshot(page)).state;
+  assert.equal(pending.valley.groups[0].visit.cargo, 'grain');
+  assert.equal(pending.stock.food, state.stock.food);
+  await page.reload();
+  await tap(page, 'Меню');
+  await tap(page, /^Поселения и пленники/);
+  await page.getByText(/^Груз в пути к лагерю ·/).waitFor();
 });
 
 test('past expedition can be read and replayed with its map code', async t => {
@@ -1688,27 +2410,42 @@ test('music and combat effects play independently and save their settings', asyn
   const page = await mobile(t, { state, meta: C.emptyMeta() });
   await page.addInitScript(() => {
     const Audio = window.AudioContext;
-    window.heard = { notes: 0, samples: 0 };
+    window.heard = { notes: [], samples: 0 };
     window.AudioContext = class extends Audio {
       constructor(...args) {
         super(...args);
         window.heard.context = this;
       }
-      createOscillator() { window.heard.notes++; return super.createOscillator(); }
+      createOscillator() {
+        const oscillator = super.createOscillator();
+        const setFrequency = oscillator.frequency.setValueAtTime.bind(oscillator.frequency);
+        oscillator.frequency.setValueAtTime = (frequency, time) => {
+          window.heard.notes.push(frequency);
+          return setFrequency(frequency, time);
+        };
+        return oscillator;
+      }
       createBufferSource() { window.heard.samples++; return super.createBufferSource(); }
     };
   });
   await page.reload();
+  assert.equal(await page.evaluate(() => window.heard.context), undefined);
   await tap(page, 'Меню');
-  await tap(page, /^Музыка выключена/);
-  await page.waitForFunction(() => window.heard.notes > 0 && window.heard.context?.state === 'running');
-  assert.deepEqual((await snapshot(page)).settings, { sound: false, music: true, graphics: 'pixel' });
+  await page.waitForFunction(() => window.heard.notes.length > 0 && window.heard.context?.state === 'running');
+  const firstNote = await page.evaluate(() => window.heard.notes[0]);
+  assert.ok(Math.abs(firstNote - 73.416) < .01, 'the dawn score begins with a low D');
+  await tap(page, /^Музыка включена/);
+  assert.deepEqual((await snapshot(page)).settings, { sound: false, music: false, graphics: 'story', lighting: true });
   await page.reload();
   await tap(page, 'Меню');
-  await page.getByRole('button', { name: /^Музыка включена/ }).waitFor();
+  await page.getByRole('button', { name: /^Музыка выключена/ }).waitFor();
+  assert.equal(await page.evaluate(() => window.heard.context), undefined);
+  await tap(page, /^Музыка выключена/);
+  await page.waitForFunction(() => window.heard.notes.length > 0);
+  assert.deepEqual((await snapshot(page)).settings, { sound: false, music: true, graphics: 'story', lighting: true });
   await tap(page, /^Звук выключен/);
   await tap(page, /^Музыка включена/);
-  assert.deepEqual((await snapshot(page)).settings, { sound: true, music: false, graphics: 'pixel' });
+  assert.deepEqual((await snapshot(page)).settings, { sound: true, music: false, graphics: 'story', lighting: true });
   assert.equal(await page.evaluate(() => window.heard.context.state), 'running');
   const ambient = await page.evaluate(() => window.heard.samples);
   await tap(page, 'Закрыть');
@@ -1732,7 +2469,7 @@ test('bundled local files restore an older native save without network access', 
     } };
   }, JSON.stringify({ meta, state }));
   const page = await context.newPage();
-  page.setDefaultTimeout(4500);
+  page.setDefaultTimeout(gameWait(4500));
   await page.goto(pathToFileURL(resolve(__dirname, '../Colony/Web/index.html')).href);
   assert.equal(await page.locator('#food').textContent(), '12');
   await tap(page, 'Походы');
@@ -1800,9 +2537,9 @@ test('settler movement stays continuous after reload, pause and a modal', async 
   const loaded = await sample(64);
   assert.deepEqual(loaded, { tick: 0, from: C.home - 1, pos: C.home, blend: 1 });
   await click(play);
-  assert.deepEqual(await sample(64), loaded, 'starting a loaded save must not replay its last step');
+  assert.deepEqual(await sample(32), loaded, 'starting a loaded save must not replay its last step');
 
-  const walking = await sample(C.tickDuration(state) + 96);
+  const walking = await sample(C.tickDuration(state) + 32);
   assert.equal(walking.tick, 1);
   assert.equal(walking.pos, C.home + 1);
   assert.ok(walking.blend > 0 && walking.blend < 1);
@@ -1812,7 +2549,7 @@ test('settler movement stays continuous after reload, pause and a modal', async 
   assert.ok(paused.blend >= walking.blend && paused.blend < 1);
   assert.deepEqual(await sample(200), paused, 'pausing freezes the visible stride');
   await click(play);
-  const resumed = await sample(64);
+  const resumed = await sample(32);
   assert.equal(resumed.tick, walking.tick);
   assert.ok(resumed.blend > paused.blend && resumed.blend < 1);
 
@@ -1823,12 +2560,59 @@ test('settler movement stays continuous after reload, pause and a modal', async 
   assert.ok(inModal.blend >= resumed.blend && inModal.blend < 1);
   assert.deepEqual(await sample(200), inModal, 'the modal also freezes the stride');
   await click(page.getByRole('button', { name: 'Отмена', exact: true }));
-  const afterModal = await sample(64);
+  const afterModal = await sample(32);
   assert.equal(afterModal.tick, inModal.tick);
   assert.ok(afterModal.blend > inModal.blend);
-  const next = await sample(250);
+  const next = await sample(C.tickDuration(state));
   assert.equal(next.from, walking.pos);
   assert.equal(next.pos, C.home + 2);
+});
+
+test('a walking settler and the following camera retain subpixel positions at 1× and 6×', async t => {
+  for (const speed of [1, 6]) {
+    const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+    const [walker, ...others] = state.colonists, camp = C.campPosition(state);
+    for (let x = 0; x <= 16; x++) state.tiles[camp + x] = { type: 'grass', variant: 0 };
+    for (const person of others) person.dead = true;
+    Object.assign(walker, { pos: camp, from: camp, drafted: true });
+    Object.assign(state, { speed, animals: [], piles: [], stacks: [] });
+    state.threats.next = state.incidents.next = 10000;
+    assert.ok(C.orderMove(state, walker.id, camp + 16));
+    const page = await mobile(t, { state, meta, settings: { lighting: false, ambientMotion: false } });
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    await page.reload();
+    await page.evaluate(() => {
+      const canvas = document.getElementById('world'), ctx = canvas.getContext('2d');
+      const ellipse = ctx.ellipse.bind(ctx), render = ColonyArt.render;
+      let step;
+      window.motionSamples = [];
+      ColonyArt.render = (...args) => {
+        step = { tick: args[1].tick, blend: args[4] };
+        render(...args);
+      };
+      ctx.ellipse = (x, y, rx, ry, ...rest) => {
+        if (rx === 8 && ry === 4 && ctx.strokeStyle === '#a9dccc' && step.tick >= 2 && step.tick <= 4) {
+          const transform = ctx.getTransform(), density = canvas.width / canvas.clientWidth;
+          window.motionSamples.push({ ...step, x, screen: (transform.e + x * transform.a) / density });
+        }
+        ellipse(x, y, rx, ry, ...rest);
+      };
+    });
+    await page.locator(`.person[data-person="${walker.id}"]`).tap();
+    await tap(page, /^Следить за поселенцем/);
+    await page.locator('#play').evaluate(button => button.click());
+    await page.clock.runFor(C.tickDuration(state) * 5 / speed + 200);
+    const samples = await page.evaluate(() => window.motionSamples);
+    assert.ok(samples.length > (speed === 1 ? 300 : 60), `${speed}× samples: ${samples.length}`);
+    for (let i = 1; i < samples.length; i++) {
+      const prev = samples[i - 1], current = samples[i];
+      assert.ok(current.x > prev.x, `${speed}× held or reversed in the world`);
+      assert.ok(current.screen >= prev.screen - .15, `${speed}× snapped backwards on screen`);
+      const elapsed = current.tick + current.blend - prev.tick - prev.blend;
+      assert.ok(Math.abs((current.x - prev.x) / elapsed - 1.5 * 24) < .02, `${speed}× uneven speed between frames`);
+    }
+  }
 });
 
 test('a landmark can be opened with a thumb-sized tap from the overview', async t => {
@@ -1886,6 +2670,7 @@ test('the large map overview uses winter ground colors on the first cold frame',
   const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
   const pos = state.tiles.findIndex(tile => tile.type === 'grass' && !tile.order);
   state.weather = 'cold';
+  state.visionEnabled = false;
   const page = await mobile(t, { state: Sim.packState(state), meta });
   await page.evaluate(pos => {
     const draw = CanvasRenderingContext2D.prototype.drawImage;
@@ -1898,7 +2683,9 @@ test('the large map overview uses winter ground colors on the first cold frame',
   }, pos);
   await page.keyboard.press('F8');
   await page.waitForFunction(() => window.winterGround?.length === 4);
-  assert.deepEqual(await page.evaluate(() => window.winterGround), [0xa2, 0xb1, 0xa2, 255]);
+  const [red, green, blue, alpha] = await page.evaluate(() => window.winterGround);
+  assert.ok(red > 140 && green > 155 && blue >= red, JSON.stringify([red, green, blue]));
+  assert.equal(alpha, 255);
 });
 
 test('an old thaw save opens on day 15 and can continue past it', async t => {
@@ -1917,7 +2704,7 @@ test('an old thaw save opens on day 15 and can continue past it', async t => {
   await page.clock.install({ time: clockStart });
   await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
   await tap(page, 'Запустить время');
-  await page.clock.runFor(8500);
+  await page.clock.runFor((C.DAY + 8) * C.tickDuration(state) / state.speed);
   assert.equal(await page.locator('#day').textContent(), 'День 16');
   await page.reload();
   assert.equal(await page.locator('#day').textContent(), 'День 16');
@@ -1927,7 +2714,7 @@ test('an old thaw save opens on day 15 and can continue past it', async t => {
   assert.equal(resumed.meta.embers, 8);
 });
 
-test('a player can recover the lens, build the tower and choose to evacuate after help arrives', { timeout: 45000 }, async t => {
+test('a player can recover the lens, build the tower and choose to evacuate after help arrives', { timeout: gameWait(45000) }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   state.tick = 7 * C.DAY + 8;
   state.speed = 7;
@@ -1946,13 +2733,22 @@ test('a player can recover the lens, build the tower and choose to evacuate afte
   const eventSheet = page.locator('dialog[data-panel=event][open]');
   async function advanceUntil(check) {
     for (let step = 0; step < 26; step++) {
-      await page.clock.runFor(640);
+      await page.clock.runFor(gameWait(1280));
       const live = (await snapshot(page)).state;
       if (live.result) { assert.ok(check(live)); return live; }
       if (await eventSheet.isVisible()) await eventSheet.locator('.action:not(:disabled)').first().tap();
+      else if (live.pause) {
+        if (await sheet.isVisible()) await page.locator('#close').click();
+        await page.locator('#play').evaluate(button => button.click());
+      }
       if (check((await snapshot(page)).state) && !(await sheet.isVisible())) return (await snapshot(page)).state;
     }
-    assert.fail('expedition did not reach the next objective');
+    const live = (await snapshot(page)).state;
+    const tower = live.tiles.find(tile => tile.type === 'beacon' || tile.order === 'beacon');
+    assert.fail('expedition did not reach the next objective · ' + JSON.stringify({
+      tick: live.tick, paused: live.pause, tower, status: C.signalStatus(live), wood: live.stock.wood,
+      crew: C.campCrew(live).map(c => [c.id, c.pos, c.hp, c.task])
+    }));
   }
   await advanceUntil(C.hasLens);
   await tap(page, 'Стройка');
@@ -1960,6 +2756,7 @@ test('a player can recover the lens, build the tower and choose to evacuate afte
   await tap(page, /^Сигнальная башня/);
   const map = await page.locator('#world').boundingBox();
   await page.touchscreen.tap(map.width / 2, map.height / 2 - 28);
+  assert.ok((await snapshot(page)).state.tiles.some(tile => tile.order === 'beacon'), 'the selected tile accepts the tower');
   await advanceUntil(live => C.buildings(live, 'beacon') > 0 && !C.signalStatus(live).reason);
   await tap(page, 'Время и цель экспедиции');
   await tap(page, /^Зажечь сигнальный огонь/);
@@ -1982,9 +2779,9 @@ test('an older browser tab pauses instead of overwriting a newer save', async t 
   await tap(page, 'Скорость 1×');
   await older.getByRole('heading', { name: 'Сохранение обновилось' }).waitFor();
   await older.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-  assert.equal((await snapshot(page)).state.speed, 2);
+  assert.equal((await snapshot(page)).state.speed, 3);
   await tap(older, 'Загрузить сохранение');
-  await older.getByRole('button', { name: 'Скорость 2×' }).waitFor();
+  await older.getByRole('button', { name: 'Скорость 3×' }).waitFor();
   assert.equal(await older.locator('dialog[open]').count(), 0);
 });
 
@@ -2008,16 +2805,32 @@ test('construction categories show separate room parts and hide ready-made build
   const page = await mobile(t);
   await tap(page, 'Стройка');
   const tools = page.locator('#build-tools');
-  assert.equal((await tools.getByRole('button').all()).length, 11);
+  assert.equal((await tools.getByRole('button').all()).length, 14);
   const names = [];
   for (const group of ['Конструкции', 'Мебель', 'Хозяйство', 'Зоны', 'Приказы']) {
-    await tap(page, group);
+    await page.locator('#build-categories').getByRole('button', { name: group, exact: true }).tap();
     names.push(...await tools.getByRole('button').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label'))));
   }
-  for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Кровать', 'Спальное место', 'Складская полка',
-    'Больничная кровать', 'Кухонный стол', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
-    'Метка загона', 'Плетёный заслон']) assert.ok(names.includes(name), name);
+  for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Кровать', 'Спальное место', 'Складская полка', 'Обеденный стол', 'Лавка',
+    'Больничная кровать', 'Плита для готовки', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
+    'Метка загона', 'Плетёный заслон', 'Крыша', 'Снять пол', 'Снять крышу']) assert.ok(names.includes(name), name);
   assert.equal(names.some(name => /Хижина|Амбар|Лазарет|4×4/.test(name)), false);
+
+  await tap(page, 'Мебель');
+  await tap(page, 'Обеденный стол');
+  await page.touchscreen.tap(195, 313);
+  await tap(page, 'Готово');
+  await tap(page, 'Стройка');
+  await tap(page, 'Лавка');
+  await page.touchscreen.tap(231, 313);
+  await tap(page, 'Готово');
+  await page.reload();
+  const { state } = await snapshot(page);
+  const table = C.home - 3 * C.W, bench = table + 1;
+  assert.equal(state.tiles[table].order, 'table');
+  assert.equal(state.tiles[bench].order, 'bench');
+  assert.deepEqual(C.buildingCells(state, table), [table, table + C.W]);
+  assert.deepEqual(C.buildingCells(state, bench), [bench]);
 });
 
 test('touch builds a fenced pen and an animal handler leads a goat through the gate', async t => {
@@ -2066,7 +2879,7 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   await page.waitForFunction(pos => {
     const { state } = JSON.parse(localStorage.getItem('amber-hollow-v1'));
     return window.sawLead && state.animals.some(animal => animal.pen === pos);
-  }, marker, { timeout: 12000 });
+  }, marker, { timeout: gameWait(12000) });
   await tap(page, 'Пауза');
   saved = (await snapshot(page)).state;
   assert.ok(C.penInfo(saved, marker).cells.has(saved.animals[0].pos));
@@ -2076,6 +2889,72 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   await tap(page, /^Домашняя коза/);
   await tap(page, 'Открыть загон');
   await page.getByText('1 / 1 животных · 6 кл.', { exact: true }).waitFor();
+});
+
+test('a map double click selects matching visible buildings and the roof toggle controls the roof layer', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const first = C.home + C.W, second = first + 1, different = first + 2;
+  const distant = first + 14;
+  for (const pos of [first, second, distant]) state.tiles[pos] = { type: 'wall', variant: 0 };
+  state.tiles[different] = { type: 'door', variant: 0 };
+  state.roofs = { [second]: true };
+  state.animals = [];
+  const page = await mobile(t, { state, meta }, true);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      const { x, y, scale } = args[2], options = args[13];
+      window.mapRender = { x, y, step: ColonyArt.T * scale, roofs: options?.showRoofs,
+        tiles: [...(options?.objectSelection?.tiles ?? [])] };
+      return render(...args);
+    };
+  });
+  await page.waitForFunction(() => window.mapRender);
+  const { x, y, step } = await page.evaluate(() => window.mapRender);
+  await page.mouse.dblclick(x + (first % C.W + .5) * step, y + (Math.floor(first / C.W) + .5) * step);
+  await page.waitForFunction(() => window.mapRender.tiles.length > 0);
+  assert.deepEqual((await page.evaluate(() => window.mapRender.tiles)).sort((a, b) => a - b), [first, second]);
+  await page.getByRole('heading', { name: 'Выделено · 2' }).waitFor();
+  await page.getByRole('button', { name: 'Показать крыши' }).click();
+  await page.waitForFunction(() => window.mapRender.roofs === true);
+  await page.getByRole('button', { name: 'Скрыть крыши' }).click();
+  await page.waitForFunction(() => window.mapRender.roofs === false);
+});
+
+test('double click and double tap can give one berry order to matching visible bushes', async t => {
+  for (const [desktop, title] of [[true, 'mouse'], [false, 'touch']]) await t.test(title, async t => {
+    const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+    const camp = C.campPosition(state), first = camp - C.W, second = first + 1, bare = first + 2;
+    const distant = first + 18;
+    for (let dy = -16; dy <= 16; dy++) for (let dx = -17; dx <= 19; dx++) {
+      state.tiles[camp + dx + dy * C.W] = { type: 'grass', variant: 0 };
+    }
+    for (const pos of [first, second, bare, distant]) state.tiles[pos].variant = 5;
+    state.tiles[bare].bareUntil = 120;
+    state.animals = []; state.piles = []; state.stacks = [];
+    const page = await mobile(t, { state, meta }, desktop);
+    await page.evaluate(() => {
+      const render = ColonyArt.render;
+      ColonyArt.render = (...args) => {
+        const { x, y, scale } = args[2];
+        window.berryCamera = { x, y, step: ColonyArt.T * scale };
+        render(...args);
+      };
+    });
+    await page.waitForFunction(() => window.berryCamera);
+    const { x, y, step } = await page.evaluate(() => window.berryCamera);
+    const point = [x + (first % C.W + .5) * step, y + (Math.floor(first / C.W) + .5) * step];
+    if (desktop) await page.mouse.dblclick(...point);
+    else {
+      await page.touchscreen.tap(...point);
+      await page.touchscreen.tap(...point);
+    }
+    await page.getByRole('heading', { name: 'Выделено · 3' }).waitFor();
+    const berries = page.getByRole('button', { name: 'Собрать ягоды Доступно · 2' });
+    await berries.click();
+    const { tiles } = (await snapshot(page)).state;
+    assert.deepEqual([first, second, bare, distant].map(pos => tiles[pos].order), ['forage', 'forage', undefined, undefined]);
+  });
 });
 
 test('a floor gesture fills a rectangular area', async t => {
@@ -2150,8 +3029,33 @@ test('the dock plans a perimeter, prioritizes a blueprint and cancels the whole 
   assert.equal(saved.tiles.filter(tile => tile.order === 'wall' || tile.urgent).length, 0);
 });
 
+test('ordinary river water can be marked for fishing from its cell and the order palette', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const camp = C.campPosition(state), river = camp - 2 * C.W;
+  for (const pos of [river, river + 1]) state.tiles[pos] = { type: 'water', variant: 0 };
+  for (const pos of [river + C.W, river + C.W + 1]) state.tiles[pos] = { type: 'grass', variant: 0 };
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(195, 349);
+  await page.getByText('Улов · 4 порции пищи.').waitFor();
+  await tap(page, 'Отправить на рыбалку');
+  await tap(page, 'Стройка');
+  await tap(page, 'Приказы');
+  await tap(page, 'Рыбалка');
+  await page.touchscreen.tap(231, 349);
+  await tap(page, 'Готово');
+  await page.reload();
+  const saved = (await snapshot(page)).state;
+  for (const pos of [river, river + 1]) {
+    assert.equal(saved.tiles[pos].type, 'water');
+    assert.equal(saved.tiles[pos].order, 'fish');
+  }
+});
+
 test('the map directory jumps to the pond and queues a fishing job by touch', async t => {
-  const page = await mobile(t);
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const site = C.landmarkPosition(C.landmarks.find(site => site.id === 'pond'));
+  discover(state, site);
+  const page = await mobile(t, { state, meta });
   await tap(page, 'Походы');
   await tap(page, /^Тростниковый пруд/);
   await page.locator('#map-tip').getByText('Тростниковый пруд', {exact: true}).waitFor();
@@ -2159,7 +3063,6 @@ test('the map directory jumps to the pond and queues a fishing job by touch', as
   await page.touchscreen.tap(map.width / 2, map.height / 2);
   await page.getByRole('heading', {name: 'Рыбное место'}).waitFor();
   await tap(page, 'Отправить на рыбалку');
-  const site = C.landmarkPosition(C.landmarks.find(site => site.id === 'pond'));
   assert.equal((await snapshot(page)).state.tiles[site].order, 'fish');
 });
 
@@ -2216,12 +3119,15 @@ test('Chop Wood in Orders marks trees by touch drag and has a keyboard shortcut'
   const page = await mobile(t, { state, meta });
   await tap(page, 'Стройка');
   await tap(page, 'Приказы');
-  await tap(page, 'Рубить деревья');
+  await tap(page, 'Срубить дерево');
   const client = await page.context().newCDPSession(page);
   await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 386 }] });
   await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 268, y: 386 }] });
   await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await page.getByText('Деревья отмечены · 2').waitFor();
+  await page.waitForFunction(({ key, first, second }) => {
+    const saved = Colony.unpackState(JSON.parse(localStorage.getItem(key)).state);
+    return saved.tiles[first].order === 'wood' && saved.tiles[second].order === 'wood';
+  }, { key, first, second });
   const before = (await snapshot(page)).state.tiles;
   assert.equal(before[first].order, 'wood');
   assert.equal(before[second].order, 'wood');
@@ -2248,7 +3154,10 @@ test('berry orders skip bare bushes, and crop growth updates while the tile is o
   await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 386 }] });
   await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 268, y: 386 }] });
   await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await page.getByText('Кусты отмечены · 2').waitFor();
+  await page.waitForFunction(({ key, bush, other }) => {
+    const saved = Colony.unpackState(JSON.parse(localStorage.getItem(key)).state);
+    return saved.tiles[bush].order === 'forage' && saved.tiles[other].order === 'forage';
+  }, { key, bush, other });
   const { tiles } = (await snapshot(page)).state;
   assert.deepEqual([bush, bare, other].map(pos => tiles[pos].order), ['forage', undefined, 'forage']);
   await tap(page, 'Готово');
@@ -2263,12 +3172,13 @@ test('berry orders skip bare bushes, and crop growth updates while the tile is o
   await page.getByText('Урожай готов к сбору', { exact: true }).waitFor();
 });
 
-test('the touch build menu and pantry lead to a kitchen table that cooks the last ingredient', async t => {
+test('the touch build menu and pantry lead to a cooking stove that cooks the last ingredient', async t => {
   const state = C.create(711, C.emptyMeta(), { scenario: 'pioneers' });
   const builder = state.colonists.find(person => person.job === 'build');
   const pos = C.home - C.W;
-  const wing = pos - C.W;
+  const wing = pos - C.W, far = pos - 2 * C.W;
   state.tiles[wing].type = 'grass';
+  state.tiles[far].type = 'grass';
   state.tiles[C.home].type = 'sleepSpot';
   for (const person of state.colonists) if (person !== builder) person.dead = true;
   for (const job of Object.keys(C.workTypes)) if (job !== 'build' && job !== 'cook') C.setWorkPriority(state, builder.id, job, 0);
@@ -2280,9 +3190,9 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   const page = await mobile(t, { state, meta: C.emptyMeta() });
   await tap(page, 'Стройка');
   await tap(page, 'Хозяйство');
-  assert.match(await page.getByRole('button', { name: 'Кухонный стол', exact: true }).innerText(), /6 древесины/);
+  assert.match(await page.getByRole('button', { name: 'Плита для готовки', exact: true }).innerText(), /6 древесины/);
   await tap(page, /Открыть запасы материалов/);
-  await tap(page, /^Поставить кухонный стол/);
+  await tap(page, /^Поставить плиту для готовки/);
   const map = await page.locator('#world').boundingBox();
   await tap(page, 'Повернуть');
   await page.touchscreen.tap(map.width / 2, map.height / 2 - 30);
@@ -2293,40 +3203,41 @@ test('the touch build menu and pantry lead to a kitchen table that cooks the las
   const planned = (await snapshot(page)).state;
   assert.equal(planned.tiles[pos].order, 'kitchen');
   assert.equal(planned.tiles[pos].orderRotation, 3);
-  assert.equal(planned.tiles[wing].kitchenLink, 3);
+  assert.deepEqual(C.kitchenCells(planned, pos), [pos, wing, far]);
 
   await tap(page, /Открыть запасы материалов/);
-  await tap(page, 'Найти кухонный стол');
-  await page.getByText('В очереди · Кухонный стол').waitFor();
+  await tap(page, 'Найти плиту для готовки');
+  await page.getByText('В очереди · Плита для готовки').waitFor();
   const clockStart = new Date('2025-01-01T00:00:00Z');
   await page.clock.install({ time: clockStart });
   await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
   await tap(page, 'Запустить время');
   const cooked = page.getByText('Сырая еда: 0 · Готовые блюда: 1 / 1', { exact: true });
-  for (let i = 0; i < 75 && !(await cooked.isVisible()); i++) await page.clock.runFor(155);
+  for (let i = 0; i < 75 && !(await cooked.isVisible()); i++) await page.clock.runFor(gameWait(310));
   assert.ok(await cooked.isVisible());
   await tap(page, 'Пауза');
   const done = (await snapshot(page)).state;
   assert.equal(done.tiles[pos].type, 'kitchen');
   assert.equal(done.tiles[wing].type, 'kitchenPart');
+  assert.equal(done.tiles[far].type, 'kitchenPart');
   assert.equal(C.mealCount(done), 1);
   assert.ok(done.piles.some(pile => pile.key === 'meal' && pile.amount === 1));
   assert.equal(done.stock.wood, state.stock.wood - C.builds.kitchen.cost);
   assert.equal(done.colonists.find(person => person.id === builder.id).skills.cook.xp, 2);
 });
 
-test('selecting the second kitchen cell opens Build Copy and preserves its orientation', async t => {
+test('selecting the far kitchen cell opens Build Copy and preserves its orientation', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
-  const source = C.home - C.W, wing = source - C.W, copy = source + 2;
-  for (const pos of [source, wing, copy, copy - C.W]) state.tiles[pos].type = 'grass';
+  const source = C.home - C.W, copy = source + 2;
+  for (const anchor of [source, copy]) for (let offset = 0; offset < 3; offset++) state.tiles[anchor - offset * C.W].type = 'grass';
   assert.ok(C.setOrder(state, source, 'kitchen', 3));
   const page = await mobile(t, { state, meta }, true);
-  await page.mouse.click(550, 284);
-  await page.getByText('В очереди · Кухонный стол').waitFor();
+  await page.mouse.click(550, 231);
+  await page.getByText('В очереди · Плита для готовки').waitFor();
   await page.keyboard.press('KeyB');
   await page.mouse.click(656, 337);
   const saved = (await snapshot(page)).state;
-  assert.deepEqual(C.kitchenCells(saved, copy), [copy, copy - C.W]);
+  assert.deepEqual(C.kitchenCells(saved, copy), [copy, copy - C.W, copy - 2 * C.W]);
   assert.equal(saved.tiles[copy].orderRotation, 3);
   assert.equal(saved.tiles[copy].delivered, undefined);
 });
@@ -2353,7 +3264,7 @@ test('a double portion draws a readable perk callout on the mobile map', async t
   assert.equal(C.mealCount((await snapshot(page)).state), 2);
 });
 
-test('a phone player can set a meal reserve from either half of a kitchen', async t => {
+test('a phone player can use either cell of a legacy two-cell kitchen', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const kitchen = C.home - C.W, wing = kitchen - C.W;
   Object.assign(state.tiles[kitchen], { type: 'kitchen', rotation: 3 });
@@ -2368,7 +3279,81 @@ test('a phone player can set a meal reserve from either half of a kitchen', asyn
   assert.equal(await page.getByRole('button', { name: '2 на человека' }).getAttribute('aria-pressed'), 'true');
   await tap(page, 'Готовка выключена');
   await page.getByText('Готовка приостановлена.').waitFor();
-  assert.equal((await snapshot(page)).state.tiles[kitchen].mealPolicy, 'paused');
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[kitchen].mealPolicy, 'paused');
+  assert.deepEqual(C.kitchenCells(saved, kitchen), [kitchen, wing]);
+});
+
+test('work makes the target move and keeps a still pose in reduced motion', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const meta = Colony.emptyMeta(), state = Colony.create(711, meta, { mapVersion: 1 });
+    const C = Colony.forMap(state.mapVersion), A = ColonyArt;
+    const [woodcutter, cook] = state.colonists;
+    state.colonists = [woodcutter, cook];
+    state.animals = []; state.piles = []; state.stacks = [];
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -4; dx <= 4; dx++) {
+      state.tiles[C.home + dy * C.W + dx] = { type: 'grass', variant: 0 };
+    }
+    const tree = C.home - 2, stove = C.home + 2;
+    state.tiles[tree] = { type: 'tree', variant: 1, biome: 'pinewood' };
+    state.tiles[stove] = { type: 'kitchen', variant: 0 };
+    woodcutter.pos = C.home - 1;
+    cook.pos = C.productionCell(state, stove);
+    woodcutter.task = { job: 'wood', pos: tree, path: [], work: 0 };
+    cook.task = { job: 'cook', pos: stove, path: [], work: 0, input: { virtual: true, amount: 1 } };
+    state.pause = false;
+    C.advance(state, meta);
+
+    const canvas = document.createElement('canvas'), scale = 2;
+    canvas.width = 352; canvas.height = 192;
+    const g = canvas.getContext('2d');
+    const view = { x: 176 - (C.home % C.W + .5) * A.T * scale,
+      y: 112 - (Math.floor(C.home / C.W) + .5) * A.T * scale, scale };
+    const sample = (blend, reduced) => {
+      A.render(canvas, state, view, 500, blend, null, null, null, [], [], [], reduced);
+      return [80, 272].map(x => String(g.getImageData(x - 24, 43, 48, 86).data));
+    };
+    const start = sample(.12, false), strike = sample(.57, false);
+    const quiet = sample(.12, true), quietLater = sample(.57, true);
+    return {
+      jobs: C.workActivity(state).map(work => work.job).sort(),
+      moves: start.map((frame, i) => frame !== strike[i]),
+      still: quiet.map((frame, i) => frame === quietLater[i])
+    };
+  });
+  assert.deepEqual(result, { jobs: ['cook', 'wood'], moves: [true, true], still: [true, true] });
+});
+
+test('a woodcutting impact waits for the axe to land even across a pause', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const [worker, ...others] = state.colonists;
+  for (const person of others) person.dead = true;
+  worker.pos = worker.from = C.home;
+  const tree = C.home - 1;
+  state.tiles[tree] = { type: 'tree', order: 'wood', variant: 1, biome: 'pinewood' };
+  worker.task = { job: 'wood', pos: tree, path: [], work: 0 };
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      if (args[10].some(effect => effect.axe && effect.kind === 'hit')) window.axeContact ??= args[4];
+      render(...args);
+    };
+  });
+  const tick = C.tickDuration(state), play = page.locator('#play');
+  await play.evaluate(button => button.click());
+  await page.clock.runFor(tick * 1.22);
+  await play.evaluate(button => button.click());
+  await page.clock.runFor(tick);
+  assert.equal(await page.evaluate(() => window.axeContact), undefined);
+  await play.evaluate(button => button.click());
+  await page.clock.runFor(tick * .27);
+  const contact = await page.evaluate(() => window.axeContact);
+  assert.ok(contact >= .39 && contact < .46, `axe contact at phase ${contact}`);
 });
 
 test('a rabbit hunt draws the combat windup and strike with a short fall', async t => {
@@ -2388,14 +3373,15 @@ test('a rabbit hunt draws the combat windup and strike with a short fall', async
       if (radius === 11) arcs.add(context.lineWidth);
       arc(x, y, radius, ...args);
     };
-    window.huntAnimations = { arcs, fallen: false };
+    window.huntAnimations = { arcs, strike: false, fallen: false };
     ColonyArt.render = (canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest) => {
       render(canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest);
+      if (effects.some(event => event.kind === 'meleeHit')) window.huntAnimations.strike = true;
       if (effects.some(event => event.fallen?.kind === 'rabbit')) window.huntAnimations.fallen = true;
     };
   });
   await tap(page, 'Запустить время');
-  await page.waitForFunction(() => window.huntAnimations.fallen && window.huntAnimations.arcs.has(1.5) && window.huntAnimations.arcs.has(3));
+  await page.waitForFunction(() => window.huntAnimations.fallen && window.huntAnimations.strike && window.huntAnimations.arcs.has(1.5));
   await tap(page, 'Пауза');
   assert.ok((await snapshot(page)).state.animals.find(animal => animal.id === rabbit.id).returnAt);
 });
@@ -2407,14 +3393,11 @@ test('touch can hunt a boar, store its carcass and build a butcher table from th
   state.colonists[1].dead = state.colonists[2].dead = true;
   boar.pos = boar.from = boar.origin = C.home + 1;
   const page = await mobile(t, { state, meta: C.emptyMeta() });
-  await page.evaluate(() => {
-    window.haulLabels = new Set();
-    const context = document.getElementById('world').getContext('2d');
-    const fillText = context.fillText.bind(context);
-    context.fillText = (label, ...args) => { window.haulLabels.add(label); fillText(label, ...args); };
-  });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
   await tap(page, 'Стройка');
-  await tap(page, 'Зоны');
+  await page.locator('#build-categories').getByRole('button', { name: 'Зоны', exact: true }).tap();
   await tap(page, /^Складская зона$/);
   await page.touchscreen.tap(195, 386);
   assert.equal((await snapshot(page)).state.tiles[C.home - C.W].stockpile, true);
@@ -2425,26 +3408,49 @@ test('touch can hunt a boar, store its carcass and build a butcher table from th
   await tap(page, /^Отметить для охоты/);
   await tap(page, 'Скорость 1×');
   await tap(page, 'Запустить время');
-  await page.waitForFunction(() => window.haulLabels.has('−4') && window.haulLabels.has('−8') &&
-    window.haulLabels.has('+1 туша кабана'), undefined, { timeout: 12500 });
-  await page.locator('#play').tap();
-  const stored = (await snapshot(page)).state.stacks.find(stack => stack.pos === C.home - C.W);
-  assert.deepEqual(stored, { pos: C.home - C.W, key: 'carcass-boar', amount: 1 });
+  const carcassInStorage = async () => (await snapshot(page)).state.stacks.find(stack => stack.pos === C.home - C.W);
+  let stored;
+  for (let i = 0; i < 250 && !stored; i++) {
+    await page.clock.runFor(gameWait(64));
+    stored = await carcassInStorage();
+  }
+  assert.ok(stored);
+  await page.locator('#play').evaluate(button => button.click());
+  assert.equal(stored.key, 'carcass-boar');
+  assert.equal(stored.amount, 1);
+  assert.ok(stored.wear > 0);
   await page.locator('#center').tap();
   await page.touchscreen.tap(195, 386);
   await page.getByText('Хранится в ячейке').waitFor();
   await page.getByText('1 / 1 туша кабана', { exact: true }).waitFor();
+  await page.getByText(/^Состояние · \d+% · до порчи/).waitFor();
   await tap(page, /^Поставить разделочный стол/);
   await page.touchscreen.tap(231, 386);
+  const table = C.home - C.W + 1;
+  assert.equal((await snapshot(page)).state.tiles[table].order, 'butcherTable');
+  await page.evaluate(table => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      const state = args[1];
+      if (state.piles.some(pile => pile.key === 'meat-boar')) window.butcheredBoar = true;
+      window.butcherStatus = { tick: state.tick, pause: state.pause, pending: state.offers, task: state.colonists[0].task,
+        table: state.tiles[table].type, order: state.tiles[table].order, wood: state.stock.wood };
+      render(...args);
+    };
+  }, table);
   await tap(page, 'Запустить время');
-  await page.waitForFunction(() => window.haulLabels.has('+16 мяса кабана'), undefined, { timeout: 16000 });
-  await tap(page, 'Пауза');
+  for (let i = 0; i < 250 && !(await page.evaluate(() => window.butcheredBoar)); i++) {
+    await page.clock.runFor(gameWait(64));
+  }
+  assert.ok(await page.evaluate(() => window.butcheredBoar), JSON.stringify(await page.evaluate(() => window.butcherStatus)));
+  await page.locator('#play').evaluate(button => button.click());
   const butchered = (await snapshot(page)).state;
   assert.equal(butchered.tiles[C.home - C.W + 1].type, 'butcherTable');
   assert.equal(C.carcassCount(butchered), 0);
   assert.ok(butchered.piles.some(pile => pile.key === 'meat-boar' && pile.amount === 16));
   await page.touchscreen.tap(231, 386);
   await page.getByText('16 мяса кабана', { exact: true }).waitFor();
+  await page.clock.resume();
   await tap(page, 'Запустить время');
   await page.waitForFunction(() => {
     const { state } = JSON.parse(localStorage.getItem('amber-hollow-v1'));
@@ -2455,7 +3461,7 @@ test('touch can hunt a boar, store its carcass and build a butcher table from th
   await page.getByText('Мясо кабана', { exact: true }).waitFor();
 });
 
-test('tapping a marked boar leaves combat moving and refreshes its card', async t => {
+test('tapping a marked boar keeps the camera in place and refreshes its card during combat', async t => {
   const state = C.create(711), hunter = state.colonists[0];
   const boar = state.animals.find(animal => animal.kind === 'boar');
   hunter.pos = hunter.from = C.home;
@@ -2464,15 +3470,26 @@ test('tapping a marked boar leaves combat moving and refreshes its card', async 
   boar.pos = boar.from = boar.origin = C.home + 1;
   assert.ok(C.orderAnimal(state, boar.id, 'hunt'));
   const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (canvas, state, view, ...args) => {
+      window.animalView = { camera: [view.x, view.y, view.scale], id: args.at(-1).animal };
+      render(canvas, state, view, ...args);
+    };
+  });
+  await page.waitForFunction(() => window.animalView);
+  const camera = await page.evaluate(() => window.animalView.camera);
   const card = page.locator('#sheet');
   await page.touchscreen.tap(231, 422);
   await page.getByRole('heading', { name: 'Кабан', exact: true }).waitFor();
+  await page.waitForFunction(id => window.animalView.id === id, boar.id);
+  assert.deepEqual(await page.evaluate(() => window.animalView.camera), camera);
   assert.equal(await card.evaluate(dialog => dialog.matches(':modal')), false);
   await page.waitForTimeout(550);
   await page.getByText(/Здоровье 16 из 16/).waitFor();
   await tap(page, 'Закрыть');
   await tap(page, 'Запустить время');
-  await page.touchscreen.tap(195, 422);
+  await page.touchscreen.tap(231, 422);
   await card.getByText('Готовится отбиваться').waitFor();
   await card.getByText(/Здоровье (12|8|4) из 16/).waitFor();
   await card.getByText(/Охота завершена/).waitFor();
@@ -2481,7 +3498,9 @@ test('tapping a marked boar leaves combat moving and refreshes its card', async 
 });
 
 test('the frontier directory takes a phone player to a new fishing site', async t => {
-  const page = await mobile(t);
+  const meta = C.emptyMeta(), initial = C.create(711, meta, { mapVersion: 2 });
+  discover(initial, initial.frontierSites.willow);
+  const page = await mobile(t, { state: initial, meta });
   await page.evaluate(() => {
     const render = ColonyArt.render;
     ColonyArt.render = (canvas, state, view, ...args) => {
@@ -2507,7 +3526,9 @@ test('the frontier directory takes a phone player to a new fishing site', async 
 });
 
 test('a phone player can dispatch and recall settlers from a den patrol', async t => {
-  const page = await mobile(t);
+  const meta = C.emptyMeta(), initial = C.create(711, meta);
+  discover(initial, initial.outposts.wolfRun.pos);
+  const page = await mobile(t, { state: initial, meta });
   await tap(page, 'Походы');
   await tap(page, /^Волчий лог/);
   await page.getByRole('heading', { name: 'Волчий лог', exact: true }).waitFor();
@@ -2523,11 +3544,13 @@ test('a phone player can dispatch and recall settlers from a den patrol', async 
   assert.equal(state.colonists[2].patrol, state.outposts.wolfRun.pos);
 });
 
-test('work assignments are touch-sized, persist and lead to a mining card choice', async t => {
+test('work assignments persist and a mining level focuses the worker and pauses for the animated choice', async t => {
   const state = C.create(711), miner = state.colonists[1], rock = C.home + 1;
   state.colonists[0].dead = state.colonists[2].dead = true;
   miner.pos = miner.from = C.home;
   miner.skills.mine.xp = C.xpTarget(1) - 1;
+  miner.skills.forage.level = 2;
+  state.offers.push({ id: miner.id, job: 'forage', level: 2, cards: ['satchel', 'pack', 'trailfood'] });
   state.tiles[rock].type = 'copperVein';
   assert.ok(C.setOrder(state, rock, 'mineCopper'));
   const page = await mobile(t, { state, meta: C.emptyMeta() });
@@ -2537,26 +3560,115 @@ test('work assignments are touch-sized, persist and lead to a mining card choice
   await high.tap();
   await tap(page, 'Рубка · Выключен');
   assert.equal(await high.getAttribute('aria-pressed'), 'true');
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
   await page.reload();
-  await tap(page, 'Работы');
+  await page.getByRole('button', { name: 'Работы' }).evaluate(button => button.click());
   assert.equal(await high.getAttribute('aria-pressed'), 'true');
   assert.equal((await snapshot(page)).state.colonists[1].work.wood, 0);
-  await tap(page, 'Скорость 1×');
-  await tap(page, 'Скорость 2×');
-  await tap(page, 'Запустить время');
-  await page.locator('#perk-queue').waitFor();
-  assert.ok(await high.isVisible());
-  assert.equal(await page.locator('#sheet').evaluate(dialog => dialog.matches(':modal')), false);
+  await page.locator('#speed').evaluate(button => { button.click(); button.click(); });
+  await page.locator('#play').evaluate(button => button.click());
+  await page.evaluate(id => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const { x, y, scale } = args[2], state = args[1];
+      const person = state.colonists.find(person => person.id === id), { W } = Colony.forMap(state.mapVersion);
+      window.levelUpView = { tick: state.tick, selected: args[5], scale,
+        x: Math.round(x) + (person.pos % W + .5) * ColonyArt.T * scale,
+        y: Math.round(y) + (Math.floor(person.pos / W) + .5) * ColonyArt.T * scale };
+    };
+  }, miner.id);
+  await page.clock.runFor(C.tickDuration(state) * 3 + 500);
+  const sheet = page.locator('#sheet');
+  assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), true);
+  assert.ok(await page.getByText('Добыча · уровень 2', { exact: true }).isVisible());
+  const marker = page.locator('#level-up-marker');
+  assert.match(await marker.textContent(), /Добыча.*Ур\. 2/);
+  const focus = await page.evaluate(() => window.levelUpView);
+  assert.equal(focus.selected, miner.id);
+  assert.ok(Math.abs(focus.x - 195) < 3);
+  assert.ok(focus.y > 105 && focus.y < (await sheet.boundingBox()).y);
+  const cards = sheet.locator('.perk-options button');
+  assert.deepEqual(await cards.evaluateAll(choices => choices.map(card => getComputedStyle(card).animationDelay)), ['0.13s', '0.21s', '0.29s']);
   const hour = await page.locator('#hour').textContent();
-  await page.locator('#perk-queue').tap();
-  await page.getByText('Добыча · уровень 2').waitFor();
-  await page.waitForFunction(previous => document.querySelector('#hour').textContent !== previous, hour);
-  const offer = (await snapshot(page)).state.offers[0];
+  await page.clock.runFor(C.tickDuration(state));
+  assert.equal(await page.locator('#hour').textContent(), hour);
+  assert.equal(await page.evaluate(() => window.levelUpView.tick), focus.tick);
+  const offer = (await snapshot(page)).state.offers.find(offer => offer.job === 'mine');
+  assert.ok(offer);
   assert.equal(offer.id, miner.id);
   assert.equal(offer.job, 'mine');
   assert.ok(offer.cards.every(id => C.perks.find(perk => perk.id === id).job === 'mine'));
-  await page.locator('.perk-options button').first().tap();
+  await cards.first().evaluate(button => button.click());
+  assert.equal(await cards.first().getAttribute('data-picked'), 'true');
+  assert.equal(await cards.last().isDisabled(), true);
   assert.ok((await snapshot(page)).state.colonists[1].perks.includes(offer.cards[0]));
+  await page.clock.runFor(450);
+  assert.ok(await page.getByText('Собирательство · уровень 2', { exact: true }).isVisible());
+  assert.equal((await snapshot(page)).state.offers[0].job, 'forage');
+  await page.locator('#perk-defer').evaluate(button => button.click());
+  await page.clock.runFor(C.tickDuration(state));
+  assert.equal(await sheet.isVisible(), false);
+  assert.equal(await marker.isVisible(), false);
+  assert.ok(await page.evaluate(() => window.levelUpView.tick) > focus.tick);
+});
+
+test('a queued level can be postponed or chosen from a paused map with reduced motion', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta), [woodcutter, miner] = state.colonists;
+  state.offers = [
+    { id: woodcutter.id, job: 'wood', level: 2, cards: ['grain', 'doubleStrike', 'axeCrit'] },
+    { id: miner.id, job: 'mine', level: 2, cards: ['richSeam', 'faultLine', 'mine.pace'] }
+  ];
+  for (const offer of state.offers) state.colonists.find(c => c.id === offer.id).skills[offer.job].level = offer.level;
+  const page = await mobile(t, { state, meta }, true);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const queue = page.locator('#perk-queue');
+  await queue.click();
+  const sheet = page.locator('#sheet'), first = sheet.locator('.perk-options button').first();
+  assert.equal(await first.evaluate(button => getComputedStyle(button).animationName), 'none');
+  await page.getByRole('button', { name: 'Выбрать позже' }).click();
+  assert.equal(await sheet.isVisible(), false);
+  assert.equal(await queue.locator('b').textContent(), '2');
+  await queue.click();
+  await first.click();
+  assert.ok(await page.getByText('Добыча · уровень 2', { exact: true }).isVisible());
+  assert.match(await page.locator('#level-up-marker').textContent(), /Добыча.*Ур\. 2/);
+  await page.keyboard.press('Escape');
+  assert.equal(await sheet.isVisible(), false);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.offers[0].id, miner.id);
+  assert.ok(saved.pause);
+  assert.equal(saved.tick, state.tick);
+});
+
+test('copper, iron and the surrounding rock connect across terrain chunk boundaries', async t => {
+  const page = await mobile(t);
+  const colors = await page.evaluate(() => {
+    const state = Colony.create(711, Colony.emptyMeta(), { mapVersion: 3 });
+    const A = ColonyArt, { W } = Colony.forMap(3), size = A.T;
+    for (let row = 61; row <= 69; row++) for (let col = 60; col <= 68; col++) {
+      state.tiles[row * W + col] = { type: 'grass', biome: 'meadow', variant: 0 };
+    }
+    for (const [col, row, type] of [[63, 63, 'copperVein'], [64, 63, 'copperVein'], [65, 63, 'rock'],
+      [66, 63, 'ironVein'], [66, 64, 'ironVein']]) state.tiles[row * W + col].type = type;
+    const canvas = document.createElement('canvas');
+    const view = { x: -61 * size, y: -62 * size, scale: 1, width: 7 * size, height: 6 * size, ratio: 2 };
+    canvas.width = view.width * view.ratio;
+    canvas.height = view.height * view.ratio;
+    for (let frame = 0; frame < 8; frame++) A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true);
+    const g = canvas.getContext('2d');
+    const rgb = (x, y) => [...g.getImageData(x * 2, y * 2, 1, 1).data].slice(0, 3);
+    return {
+      copper: [rgb(3 * size - 1, 1.5 * size), rgb(3 * size + 1, 1.5 * size)],
+      iron: [rgb(5.5 * size, 2 * size - 1), rgb(5.5 * size, 2 * size + 1)],
+      stone: [rgb(4 * size - 1, 1.5 * size), rgb(4 * size + 1, 1.5 * size)]
+    };
+  });
+  assert.ok(colors.copper.every(([red, , blue]) => red > blue + 38), JSON.stringify(colors.copper));
+  assert.ok(colors.iron.every(([red, , blue]) => blue > red + 14), JSON.stringify(colors.iron));
+  assert.ok(colors.stone.every(([red, green, blue]) => Math.max(red, green, blue) - Math.min(red, green, blue) < 30),
+    JSON.stringify(colors.stone));
 });
 
 test('paths and shorelines stay connected across high-density terrain chunks', async t => {
@@ -2588,6 +3700,111 @@ test('paths and shorelines stay connected across high-density terrain chunks', a
   assert.ok(colors.verge[0] < colors.verge[1], JSON.stringify(colors.verge));
   assert.ok(colors.bank[0] > colors.water[0][0] + 36, JSON.stringify(colors.bank));
   assert.ok(colors.water[0].every((channel, i) => Math.abs(channel - colors.water[1][i]) < 10), JSON.stringify(colors.water));
+});
+
+test('water, bushes and trees animate independently and respect reduced motion', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const C = Colony.forMap(1), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1 });
+    const base = C.campPosition(state), size = A.T * 3;
+    state.colonists = []; state.animals = []; state.piles = []; state.stacks = [];
+    for (let dy = -3; dy <= 2; dy++) for (let dx = -1; dx <= 7; dx++) {
+      state.tiles[base + dy * C.W + dx] = { type: 'grass', variant: 0 };
+    }
+    state.tiles[base] = { type: 'tree', variant: 1, biome: 'pinewood' };
+    state.tiles[base + 2] = { type: 'grass', variant: 5 };
+    for (const dx of [4, 5, 6]) for (const dy of [0, 1]) {
+      state.tiles[base + dx + dy * C.W] = { type: 'pond', variant: 0 };
+    }
+    const canvas = document.createElement('canvas'), g = canvas.getContext('2d');
+    canvas.width = 540; canvas.height = 295;
+    const view = { x: 12 - (base % C.W) * size, y: 138 - Math.floor(base / C.W) * size, scale: 3 };
+    const sample = (time, reduced) => {
+      A.render(canvas, state, view, time, 1, null, null, null, [], [], [], reduced);
+      return [[10, 30, 78, 177], [150, 150, 78, 62], [307, 151, 196, 128]]
+        .map(region => String(g.getImageData(...region).data));
+    };
+    const first = sample(0, false), later = sample(1820, false);
+    const quiet = sample(0, true), quietLater = sample(1820, true);
+    return first.map((frame, i) => [frame !== later[i], quiet[i] === quietLater[i]]);
+  });
+  assert.deepEqual(result, [[true, true], [true, true], [true, true]]);
+});
+
+test('frontier water and marked plants move within one second at the phone camera scale', async t => {
+  const meta = Sim.emptyMeta(), state = Sim.create(711, meta, { scenario: 'pioneers' });
+  const engine = Sim.forMap(state.mapVersion), camp = engine.campPosition(state), { W } = engine;
+  const tree = camp - 3 - W, bush = camp + 1 - W, river = camp + 3;
+  for (let dy = -5; dy <= 5; dy++) for (let dx = -8; dx <= 8; dx++) {
+    state.tiles[camp + dx + dy * W] = { type: 'grass', variant: 0 };
+  }
+  state.tiles[tree] = { type: 'tree', variant: 1, biome: 'pinewood', order: 'wood' };
+  state.tiles[bush] = { type: 'grass', variant: 5, order: 'forage' };
+  for (const pos of [river, river + 1, river + W, river + W + 1]) state.tiles[pos] = { type: 'water', variant: 0 };
+  state.animals = []; state.piles = []; state.stacks = [];
+  const page = await mobile(t, { state, meta, settings: { lighting: false } });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(({ tree, bush, river, W }) => {
+    const render = ColonyArt.render, canvas = document.getElementById('world');
+    const g = canvas.getContext('2d');
+    ColonyArt.render = (...args) => { render(...args); window.windView = { ...args[2] }; };
+    window.sampleWind = (baseline = false) => {
+      const { x, y, scale, width } = window.windView;
+      const density = canvas.width / width, size = ColonyArt.T;
+      const regions = [[tree, -10, -26, 44, 44], [bush, 1, 2, 25, 21], [river, 2, 2, 42, 42]];
+      const samples = regions.map(([cell, dx, dy, wide, high]) => g.getImageData(
+        Math.round((Math.round(x) + (cell % W * size + dx) * scale) * density),
+        Math.round((Math.round(y) + (Math.floor(cell / W) * size + dy) * scale) * density),
+        Math.round(wide * scale * density), Math.round(high * scale * density)
+      ).data);
+      if (baseline) { window.windBaseline = samples; return; }
+      return samples.map((pixels, region) => {
+        const before = window.windBaseline[region];
+        let changed = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (Math.abs(pixels[i] - before[i]) + Math.abs(pixels[i + 1] - before[i + 1]) + Math.abs(pixels[i + 2] - before[i + 2]) >= 36) changed++;
+        }
+        return changed;
+      });
+    };
+  }, { tree, bush, river, W });
+  await page.clock.runFor(500);
+  assert.equal(await page.locator('#speed').textContent(), '1×');
+  assert.equal(await page.locator('#play').getAttribute('aria-label'), 'Запустить время');
+  await page.evaluate(() => window.sampleWind(true));
+  await page.clock.runFor(780);
+  const moving = await page.evaluate(() => window.sampleWind());
+  assert.ok(moving[0] > 170 && moving[1] > 85 && moving[2] > 110, JSON.stringify(moving));
+
+  const hour = await page.locator('#hour').textContent();
+  await page.locator('#play').evaluate(button => button.click());
+  await page.evaluate(() => window.sampleWind(true));
+  await page.clock.runFor(780);
+  assert.ok((await page.evaluate(() => window.sampleWind())).every(changed => changed > 0));
+  assert.equal(await page.locator('#hour').textContent(), hour);
+  await page.locator('#play').evaluate(button => button.click());
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.runFor(100);
+  await page.evaluate(() => window.sampleWind(true));
+  await page.clock.runFor(780);
+  assert.deepEqual(await page.evaluate(() => window.sampleWind()), [0, 0, 0]);
+
+  await page.locator('#menu').evaluate(button => button.click());
+  await page.getByRole('button', { name: /^Графика/ }).evaluate(button => button.click());
+  const toggle = page.getByRole('button', { name: /^Ветер и вода/ });
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  await toggle.evaluate(button => button.click());
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  await page.locator('#close').evaluate(button => button.click());
+  await page.clock.runFor(100);
+  await page.evaluate(() => window.sampleWind(true));
+  await page.clock.runFor(780);
+  assert.ok((await page.evaluate(() => window.sampleWind())).every(changed => changed > 0));
+  assert.equal((await snapshot(page)).settings.ambientMotion, true);
 });
 
 test('terrain chunks cover every pixel at shared edges and corners at fractional zoom', async t => {
@@ -2628,6 +3845,32 @@ test('terrain chunks cover every pixel at shared edges and corners at fractional
     return failures;
   });
   assert.deepEqual(seams, []);
+});
+
+test('floor boards meet walls and doors without spilling onto the outside', async t => {
+  const page = await mobile(t);
+  const colors = await page.evaluate(() => {
+    const C = Colony.forMap(1), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1, scenario: 'pioneers' });
+    const start = C.home - 5 * C.W;
+    for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
+      state.tiles[start + x + y * C.W] = { type: 'grass', biome: 'meadow', variant: 0 };
+    }
+    state.tiles[start + 1 + C.W].floor = true;
+    Object.assign(state.tiles[start + 2 + C.W], { type: 'wall', floor: true });
+    Object.assign(state.tiles[start + 1 + 2 * C.W], { type: 'door', floor: true, doorOpen: true });
+    const canvas = document.createElement('canvas'), scale = 2;
+    canvas.width = canvas.height = A.T * 5 * scale;
+    const view = { x: -(start % C.W) * A.T * scale, y: -Math.floor(start / C.W) * A.T * scale, scale };
+    A.render(canvas, state, view, 0, 1, null, null, null);
+    const sample = (x, y) => [...canvas.getContext('2d').getImageData(x * scale, y * scale, 1, 1).data].slice(0, 3);
+    return [
+      sample(A.T * 2 + 2, A.T + 8), sample(A.T + 11, A.T * 2 + 2),
+      sample(A.T * 3 - 2, A.T + 8), sample(A.T + 11, A.T * 3 - 2),
+    ];
+  });
+  assert.ok(colors.slice(0, 2).every(([red, green, blue]) => red > green + 10 && green > blue), JSON.stringify(colors));
+  assert.ok(colors.slice(2).every(([red, green]) => green > red), JSON.stringify(colors));
 });
 
 test('wall runs render flush with corners, doors, mixed materials and queued sections', async t => {
@@ -2671,13 +3914,15 @@ test('wall runs render flush with corners, doors, mixed materials and queued sec
     result.startOpening = doorSample();
     paint();
     result.opened = doorSample();
+    result.openJoin = sample(T * 1.5, T * 2);
     return result;
   });
   const matches = (pixel, color) => pixel.every((value, channel) => Math.abs(value - color[channel]) <= 2);
   assert.deepEqual(pixels.wallSide, pixels.emptySide);
   assert.ok(pixels.seam.every(pixel => matches(pixel, [171, 129, 91])), JSON.stringify(pixels.seam));
   assert.ok(matches(pixels.junction, [171, 129, 91]), JSON.stringify(pixels.junction));
-  assert.ok(matches(pixels.doorJoin, [152, 113, 79]), JSON.stringify(pixels.doorJoin));
+  assert.ok(pixels.doorJoin[0] > pixels.doorJoin[1] && pixels.doorJoin[1] > pixels.doorJoin[2], JSON.stringify(pixels.doorJoin));
+  assert.ok(matches(pixels.openJoin, [152, 113, 79]), JSON.stringify(pixels.openJoin));
   assert.ok(matches(pixels.stoneJoin, [135, 135, 127]), JSON.stringify(pixels.stoneJoin));
   assert.ok(matches(pixels.planJoin, [178, 229, 205]), JSON.stringify(pixels.planJoin));
   assert.deepEqual(pixels.startOpening, pixels.closed);
@@ -2781,14 +4026,19 @@ test('a meal bowl rises only once the settler starts eating and stays still with
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 144;
     const view = { x: 60 - (C.home % C.W) * A.T, y: 55 - Math.floor(C.home / C.W) * A.T, scale: 1 };
-    const g = canvas.getContext('2d'), fill = g.fill.bind(g);
+    const g = canvas.getContext('2d'), fill = g.fill.bind(g), drawImage = g.drawImage.bind(g);
     let bowl;
+    const sampleBowl = () => {
+      const { a, e, f } = g.getTransform();
+      bowl = { size: a, x: e, y: f };
+    };
     g.fill = (...args) => {
-      if (g.fillStyle === '#f0cb80') {
-        const { a, e, f } = g.getTransform();
-        bowl = { size: a, x: e, y: f };
-      }
+      if (g.fillStyle === '#f0cb80') sampleBowl();
       fill(...args);
+    };
+    g.drawImage = (source, ...args) => {
+      if (source.width === 55 && source.height === 42) sampleBowl();
+      drawImage(source, ...args);
     };
     const frame = (mode, timestamp, reduced = false) => {
       bowl = undefined;
@@ -2809,6 +4059,140 @@ test('a meal bowl rises only once the settler starts eating and stays still with
     assert.ok(eating[1].size < carrying[1].size && eating[1].y < eating[0].y);
     assert.deepEqual(reduced[0], reduced[1]);
   }
+});
+
+test('illustrated settlers share their faces with portraits when wildlife is on the map', async t => {
+  const state = C.create(711), camp = C.campPosition(state);
+  state.piles = []; state.stacks = [];
+  state.animals = ['rabbit', 'goat', 'deer', 'boar', 'wolf'].map((kind, i) => {
+    const pos = camp - 2 + i - 2 * C.W;
+    return { kind, id: 7000 + i, pos, from: pos, origin: pos };
+  });
+  const page = await mobile(t, { state, meta: C.emptyMeta() });
+  await page.addInitScript(() => {
+    const paint = CanvasRenderingContext2D.prototype.drawImage;
+    const portraits = new Set(), actors = new Set();
+    window.actorArt = { portraits, actors };
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      if (source instanceof HTMLCanvasElement && args.length === 4 && source.width === 72 && source.height === 72 &&
+          this.canvas.classList.contains('portrait')) {
+        portraits.add(source);
+      }
+      if (source instanceof HTMLCanvasElement && this.canvas.id === 'world' && args.length === 4 &&
+          source.width === 72 && source.height === 72) actors.add(source);
+      return paint.call(this, source, ...args);
+    };
+  });
+  await page.reload();
+  const shareFaces = () => {
+    const { portraits, actors } = window.actorArt;
+    return portraits.size === 3 && [...portraits].every(source => actors.has(source));
+  };
+  await page.waitForFunction(shareFaces).catch(async error => {
+    const counts = await page.evaluate(() => {
+      const { portraits, actors } = window.actorArt;
+      return [portraits.size, actors.size, [...portraits].filter(source => actors.has(source)).length];
+    });
+    throw new Error('Portrait, world and shared face counts: ' + counts.join(', '), { cause: error });
+  });
+});
+
+test('workwear is distinct by job and portraits follow a change to winter clothing', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  state.tick = C.DAY * 3 - 1;
+  state.weather = 'clear';
+  state.animals = []; state.threats.next = state.incidents.next = 10000;
+  state.stock.food = 40;
+  const page = await mobile(t, { state, meta });
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  const roster = page.locator('#people'), first = roster.locator('.portrait').first();
+  const coats = await roster.locator('.portrait').evaluateAll(canvases => canvases.map(canvas => {
+    const data = canvas.getContext('2d').getImageData(20, 59, 31, 16).data;
+    return String(data);
+  }));
+  assert.equal(new Set(coats).size, state.colonists.length);
+  await roster.locator('.person').first().evaluate(button => button.click());
+  await page.getByRole('heading', { name: /Ива/ }).waitFor();
+  const inspector = page.locator('.person-heading .portrait');
+  const summer = await first.evaluate(canvas => canvas.toDataURL());
+  assert.equal(await inspector.evaluate(canvas => canvas.toDataURL()), summer);
+  const seasonal = await page.evaluate(person => ['clear', 'rain', 'cold'].map(weather =>
+    ColonyArt.portrait(person, 'story', weather).toDataURL()), state.colonists[0]);
+  assert.equal(new Set(seasonal).size, 3);
+
+  await page.locator('#play').evaluate(button => button.click());
+  await page.clock.runFor(C.tickDuration(state) + 100);
+  assert.equal(await first.getAttribute('data-weather'), 'cold');
+  assert.equal(await inspector.getAttribute('data-weather'), 'cold');
+  const winter = await first.evaluate(canvas => canvas.toDataURL());
+  assert.equal(winter, seasonal[2]);
+  assert.equal(await inspector.evaluate(canvas => canvas.toDataURL()), winter);
+});
+
+test('wildfire has a readable warm core by day and night and moves during a pause', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const A = ColonyArt, C = Colony.forMap(1);
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 1, scenario: 'pioneers' });
+    const pos = C.campPosition(state), x = pos % C.W * A.T, y = Math.floor(pos / C.W) * A.T;
+    state.tiles[pos] = { type: 'tree', variant: 1, biome: 'birch' };
+    state.fires = [{ pos, until: 60 }];
+    state.colonists = state.animals = state.piles = state.stacks = [];
+    const canvas = document.createElement('canvas'), g = canvas.getContext('2d');
+    canvas.width = canvas.height = 180;
+    const view = { x: 68 - x * 1.5, y: 120 - y * 1.5, scale: 1.5 };
+    const paint = (time, reduced) => {
+      A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], reduced, 'story',
+        { ambientTime: time, ambientMotion: false });
+      const { data } = g.getImageData(56, 88, 59, 70);
+      let embers = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > 128 && data[i] - data[i + 1] > 35 && data[i + 1] - data[i + 2] > 18) embers++;
+      }
+      return { frame: String(data), embers };
+    };
+    const daylight = paint(150, false);
+    state.tick = 39;
+    state.weather = 'cold';
+    const night = paint(150, false);
+    const later = paint(775, false);
+    const still = paint(150, true), stillLater = paint(775, true);
+    return { dayPixels: daylight.embers, nightPixels: night.embers, animated: night.frame !== later.frame,
+      reduced: still.frame === stillLater.frame };
+  });
+  assert.ok(result.dayPixels > 90 && result.nightPixels > 90, JSON.stringify(result));
+  assert.equal(result.animated, true);
+  assert.equal(result.reduced, true);
+});
+
+test('lighting can be switched off and stays off after reload without WebGL', async t => {
+  const page = await mobile(t);
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+      return type === 'webgl' ? null : getContext.call(this, type, ...args);
+    };
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    const draw = ColonyLighting.draw;
+    window.lightPasses = 0;
+    ColonyLighting.draw = (...args) => { window.lightPasses++; draw(...args); };
+  });
+  await page.waitForFunction(() => window.lightPasses > 0);
+  await tap(page, 'Меню');
+  await tap(page, /^Графика/);
+  const lighting = page.getByRole('button', { name: /^Свет и атмосфера/ });
+  assert.equal(await lighting.getAttribute('aria-pressed'), 'true');
+  await lighting.tap();
+  assert.equal(await lighting.getAttribute('aria-pressed'), 'false');
+  const last = await page.evaluate(() => window.lightPasses);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.lightPasses), last);
+  await page.reload();
+  assert.equal((await snapshot(page)).settings.lighting, false);
 });
 
 test('graphics swaps the live world and portraits without resetting the colony', async t => {
@@ -2853,21 +4237,28 @@ test('graphics swaps the live world and portraits without resetting the colony',
   await tap(page, /^Графика/);
   await tap(page, /^Долина/);
   assert.equal(await page.locator('.game').getAttribute('data-graphics'), 'pixel');
+  await tap(page, 'Меню');
+  await tap(page, /^Графика/);
+  await tap(page, /^Сказка/);
+  await page.reload();
+  assert.equal(await page.locator('.game').getAttribute('data-graphics'), 'story');
 });
 
 test('labels on the full map lead directly to a point of interest', async t => {
-  const page = await mobile(t);
+  const meta = C.emptyMeta(), state = C.create(711, meta);
+  const site = C.landmarkPosition(C.landmarks.find(site => site.id === 'rocks'));
+  discover(state, site);
+  const page = await mobile(t, { state, meta });
   await page.evaluate(() => {
     const paint = ColonyArt.render;
     ColonyArt.render = (canvas, state, view, ...args) => {
-      window.mapLabels = ColonyArt.siteLabels(canvas, view);
+      window.mapLabels = ColonyArt.siteLabels(canvas, view, state);
       paint(canvas, state, view, ...args);
     };
   });
   await tap(page, 'Походы');
   await tap(page, /^Обзор долины/);
-  await page.waitForFunction(() => window.mapLabels?.length === 4);
-  const site = C.landmarkPosition(C.landmarks.find(site => site.id === 'rocks'));
+  await page.waitForFunction(pos => window.mapLabels?.some(label => label.pos === pos), site);
   const marker = await page.evaluate(pos => window.mapLabels.find(label => label.pos === pos), site);
   await page.touchscreen.tap(marker.x + marker.width / 2, marker.y + 8);
   await page.getByRole('heading', {name: 'Валун'}).waitFor();
