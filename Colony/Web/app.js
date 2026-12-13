@@ -3,7 +3,7 @@
   const Sim = Colony, A = ColonyArt, T = ColonyTrail;
   const $ = id => document.getElementById(id);
   const key = 'amber-hollow-v1';
-  const speedOptions = [1, 3, 6];
+  const speedOptions = Sim.speedOptions;
   const nativeSave = window.webkit?.messageHandlers?.colonySave;
   let browserSave = null, saveConflict = false;
   let stored;
@@ -55,6 +55,7 @@
   const view = { x: 0, y: 0, width: 0, height: 0, ratio: 1, scale: 1, base: 0, min: 1, follow: null };
   let overviewCamera = null;
   let selected = null, selectedAnimal = null, target = null, placing = null, buildingAt = null, panel = null, last = null, perimeter = false;
+  let inspectedId = null;
   let mapSelection = null, selectedCargo = null, selectedBody = null;
   let objectSelection = null, lastMapTap = null, previousMapTap = null, surfaceFocus = null;
   let showRoofs = false, showStockpiles = false;
@@ -62,7 +63,9 @@
   const isSelected = id => selected === id || selectedGroup.has(id);
   let elapsed = 0, hasAdvanced = false, savedAt = state.tick, peopleKey = '', tipTimer;
   let drawnBlend = 1;
-  let scenario, profession, mode, seedCode, kit, report = null;
+  const guestSlotCount = 5;
+  let scenario, profession, mode, seedCode, kit, colonySlots, report = null;
+  const command = order => C.colonyCommand(state, -1, order);
   let lastLog = state.log[0], unread = 0, noticeTimer;
   let healthAlerts = [];
   let routeId = null, routeGuide = null;
@@ -526,6 +529,7 @@
   function toggleFogOfWar() {
     state.visionEnabled = !state.visionEnabled;
     closeMapActions();
+    if (panel === 'visitor') updatePanel?.();
     save();
     if (!placing && !moveTargeting) message(state.visionEnabled ? 'Туман войны включён' : 'Туман войны отключён');
   }
@@ -597,14 +601,14 @@
   const pointers = new Map();
   let middlePan = null;
   let selecting = false, selectionBox = null;
-  let moved = false, origin, mark = null, draft = [], validDraft = [], draftKey, placementRotation, zoneEdit = null, copying = false, moveTargeting = null;
+  let moved = false, origin, mark = null, draft = [], validDraft = [], draftKey, draftZone = null, placementRotation, zoneEdit = null, copying = false, moveTargeting = null;
   let contextPress = null, contextHeld = false, contextPointer = null;
   let reinstallSource = null, reinstallHover = null;
   let defensePerson = null;
   let tactician = null;
   const wallPlacement = () => placing === 'fence' || C.walls.includes(placing);
   const batchPlacement = () => !!zoneEdit || wallPlacement() || C.buildLayer(placing) ||
-    ['dismantle', 'cancel', 'chopArea', 'berryArea', 'mineArea', 'clearArea', 'fish', 'field', 'stockpile', 'removeStockpile', 'barricade'].includes(placing);
+    ['dismantle', 'cancel', 'chopArea', 'berryArea', 'mineArea', 'clearArea', 'fish', 'field', 'stockpile', 'removeStockpile', 'barricade', 'platform'].includes(placing);
   const repeatPlacement = () => copying || batchPlacement() || C.furniture.includes(placing);
   function resetPlacementDrag() {
     mark = null;
@@ -630,21 +634,41 @@
     const y = Math.floor((p.y - view.y) / (A.T * view.scale));
     return x >= 0 && y >= 0 && x < C.W && y < C.H ? y * C.W + x : null;
   }
+  function drawnSettlerCell(person) {
+    const [x, y] = C.settlerPoint(state, person, drawnBlend);
+    return Math.round(y) * C.W + Math.round(x);
+  }
+  function drawnAnimalCell(animal) {
+    const from = animal.from ?? animal.pos;
+    const x = from % C.W * (1 - drawnBlend) + animal.pos % C.W * drawnBlend;
+    const y = Math.floor(from / C.W) * (1 - drawnBlend) + Math.floor(animal.pos / C.W) * drawnBlend;
+    return Math.round(y) * C.W + Math.round(x);
+  }
+  function drawnVisitorCell(entry) {
+    if (entry.prisoner) return entry.pos;
+    return entry.raider ? drawnAnimalCell(entry.raider) : drawnSettlerCell(entry.person);
+  }
+  function visitorsOnMap() {
+    const people = C.visibleVisitors(state);
+    if (!showRoofs) return people;
+    const roofs = C.indoorTiles(state);
+    return people.filter(entry => !roofs[drawnVisitorCell(entry)]);
+  }
+  const visitorsAt = pos => visitorsOnMap().filter(entry => drawnVisitorCell(entry) === pos);
+  function inspectVisitor(id) {
+    if (!visitorsOnMap().some(entry => entry.person.id === id)) return;
+    selectedGroup.clear();
+    objectSelection = selected = target = view.follow = null;
+    inspectedId = id;
+    hud();
+    open('visitor');
+  }
   function settlersAt(pos) {
-    return C.campCrew(state).filter(person => {
-      const [x, y] = C.settlerPoint(state, person, drawnBlend);
-      return Math.round(y) * C.W + Math.round(x) === pos;
-    });
+    return C.campCrew(state).filter(person => drawnSettlerCell(person) === pos);
   }
   function animalsAt(pos) {
     const sight = C.vision(state);
-    return C.activeAnimals(state).filter(animal => {
-      if (sight && !sight.visible[animal.pos]) return false;
-      const from = animal.from ?? animal.pos;
-      const x = from % C.W * (1 - drawnBlend) + animal.pos % C.W * drawnBlend;
-      const y = Math.floor(from / C.W) * (1 - drawnBlend) + Math.floor(animal.pos / C.W) * drawnBlend;
-      return Math.round(y) * C.W + Math.round(x) === pos;
-    });
+    return C.activeAnimals(state).filter(animal => (!sight || sight.visible[animal.pos]) && drawnAnimalCell(animal) === pos);
   }
   function placementDraft(start, end) {
     if (start === null || end === null) return [];
@@ -663,25 +687,83 @@
     }
     return cells.filter(pos => C.exploredCell(state, pos));
   }
+  function occupiedCellHint(pos) {
+    const tile = state.tiles[C.buildingAnchor(state, pos)];
+    const plan = C.blueprint(tile);
+    if (plan && !C.buildLayer(plan)) return 'Клетка занята чертежом · ' + C.project(plan).name;
+    if (tile.type !== 'platform' && C.builds[tile.type]) return 'Клетка занята · ' + C.builds[tile.type].name;
+    return '';
+  }
+  function placementProblem(pos, type, rotation) {
+    const restriction = C.buildRestriction(state, type);
+    if (restriction) return restriction;
+    if (C.footprintSizes[type]) return C.footprintRestriction(state, pos, type, rotation) || 'Нет прохода к месту стройки';
+    if (!C.walls.includes(type)) return 'Нужна свободная доступная клетка';
+    const owner = C.ownerOf(state, pos);
+    if (owner !== null && owner !== C.colonyId(state)) return 'Клетка принадлежит другому поселению';
+    if (state.trails?.locations.some(site => site.pos === pos)) return 'Здесь проходит маршрут';
+    const tile = state.tiles[pos];
+    if (tile.reinstallFrom !== undefined) return 'Место занято переносом мебели';
+    return occupiedCellHint(pos) || (tile.order ? 'На клетке уже есть задание' : 'Здесь нельзя поставить стену');
+  }
+  function placementZone(start) {
+    if (placing !== 'stockpile' || start === null) return zoneEdit;
+    const zone = C.zoneAt(state, start);
+    return zone?.type === 'stockpile' ? zone : null;
+  }
+  function stockpileExpansionHint(zone, cells) {
+    if (cells.length === 1) {
+      const pos = cells[0];
+      if (C.inZone(state, pos, zone)) return 'Протяните до свободной клетки';
+      if (state.tiles[pos].stockpile) return 'Эта клетка относится к другому складу';
+      const occupied = occupiedCellHint(pos);
+      if (occupied) return occupied;
+    }
+    return 'Выберите свободные клетки вплотную к складу';
+  }
   function updateDraft(start = null, end = null) {
+    const zone = placementZone(start);
     const supply = state.stock[C.material(placing)] ?? 0;
-    const key = `${start}|${end}|${placing}|${placementRotation}|${perimeter}|${zoneEdit?.id}|${state.tick}|${supply}`;
+    const key = `${start}|${end}|${placing}|${reinstallHover}|${placementRotation}|${perimeter}|${zone?.id}|${state.tick}|${supply}`;
     if (draftKey === key) return;
     draftKey = key;
+    draftZone = zone;
     draft = placementDraft(start, end);
-    validDraft = zoneEdit ? C.zoneEditCells(state, draft, zoneEdit, placing === 'expandZone') :
+    validDraft = zone ? C.zoneEditCells(state, draft, zone, placing !== 'trimZone') :
       draft.length ? C.placementCells(state, draft, placing, placementRotation) : [];
+    if (moveTargeting === 'reinstall' && reinstallHover !== null && C.exploredCell(state, reinstallHover)) {
+      const cells = C.reinstallCells(state, reinstallSource, reinstallHover, placementRotation);
+      const stored = cells.filter(pos => state.tiles[pos].stockpile).length;
+      draftTotal.hidden = !stored;
+      draftTotal.dataset.short = 'false';
+      draftTotal.textContent = stored ? 'Перенос · склад −' + stored + ' кл.' : '';
+      return;
+    }
     draftTotal.hidden = !draft.length;
     if (!draft.length) return;
+    if (zone?.type === 'stockpile' && placing !== 'trimZone' && !validDraft.length) {
+      draftTotal.dataset.short = 'false';
+      draftTotal.textContent = stockpileExpansionHint(zone, draft);
+      return;
+    }
     const cost = (C.project(placing)?.cost ?? 0) * validDraft.length;
     const short = cost - supply;
-    const blocked = draft.length - validDraft.length;
-    const summary = C.footprintSizes[placing] ? footprintText(placing, C.buildRotation(state, draft[0], placing, placementRotation)) +
-      ' · ' + (blocked ? 'место занято или нет прохода' : cost ? cost + supplyName(placing) : 'Без затрат') :
+    const existing = zone && placing !== 'trimZone' ? draft.filter(pos => C.inZone(state, pos, zone)).length : 0;
+    const blocked = draft.length - existing - validDraft.length;
+    const summary = blocked && draft.length === 1 && C.walls.includes(placing) ? placementProblem(draft[0], placing) :
+      C.footprintSizes[placing] ? footprintText(placing, C.buildRotation(state, draft[0], placing, placementRotation)) +
+      ' · ' + (blocked ? placementProblem(draft[0], placing, placementRotation) : cost ? cost + supplyName(placing) : 'Без затрат') :
       plural(validDraft.length, ['клетка', 'клетки', 'клеток']) + (cost ? ' · до ' + cost + supplyName(placing) : '') +
       (blocked ? ' · пропуск ' + blocked : '');
     draftTotal.dataset.short = String(short > 0);
-    draftTotal.textContent = summary + (short > 0 ? ' · не хватает ' + short : '');
+    const cells = C.footprintSizes[placing] && validDraft.length === 1 ?
+      C.buildingFootprint(validDraft[0], placing, C.buildRotation(state, validDraft[0], placing, placementRotation)) : validDraft;
+    const construction = Object.hasOwn(C.builds, placing);
+    const clearance = construction && !['platform', 'roof'].includes(placing) ?
+      cells.filter(pos => C.plantJob(state.tiles[pos])).length : 0;
+    const stored = construction && !C.buildLayer(placing) ? cells.filter(pos => state.tiles[pos].stockpile).length : 0;
+    draftTotal.textContent = summary + (short > 0 ? ' · не хватает ' + short : '') +
+      (clearance ? ' · под срез ' + clearance : '') + (stored ? ' · склад −' + stored + ' кл.' : '');
   }
   function point(event) {
     const b = canvas.getBoundingClientRect();
@@ -740,6 +822,7 @@
       }
       selecting = e.pointerType === 'mouse' && !state.result && !placing && !moveTargeting;
       mark = placing ? mapCell(p) : null;
+      if (moveTargeting === 'reinstall') reinstallHover = mapCell(p);
       updateDraft(mark, mark);
     } else { clearTimeout(contextPress); moved = true; selecting = false; selectionBox = null; mark = null; updateDraft(); }
     pointers.set(e.pointerId, p);
@@ -747,7 +830,10 @@
   });
   canvas.addEventListener('pointermove', e => {
     if (e.pointerType === 'mouse') contextPointer = { x: e.clientX, y: e.clientY };
-    if (moveTargeting === 'reinstall') reinstallHover = mapCell(point(e));
+    if (moveTargeting === 'reinstall') {
+      reinstallHover = mapCell(point(e));
+      updateDraft();
+    }
     if (middlePan) return;
     const previous = pointers.get(e.pointerId);
     if (!previous) {
@@ -810,7 +896,7 @@
       if (person) { selectSettlers([person], true); return; }
     }
     if (start !== null && batchPlacement()) {
-      applyArea(placementDraft(start, cell));
+      applyArea(placementDraft(start, cell), placementZone(start));
       return;
     }
     if (!placing && !moveTargeting) {
@@ -931,9 +1017,10 @@
       const choices = [];
       if (type === 'berryBush') choices.push(['berryArea', 'Собрать ягоды']);
       if (type === 'tree') choices.push(['chopArea', 'Пометить для рубки']);
-      else if (positions.some(pos => C.plantJob(state.tiles[pos]) === 'clearPlants')) choices.push(['clearArea', 'Срезать растения']);
+      if (positions.some(pos => C.plantJob(state.tiles[pos]))) choices.push(['clearArea', 'Расчистить с корнем']);
       if (Object.values(C.gathering).some(spec => spec.stock && spec.tile === type)) choices.push(['mineArea', 'Добыть']);
       if (['water', 'pond', 'fishing'].includes(type)) choices.push(['fish', 'Отметить для рыбалки']);
+      if (positions.some(pos => C.canPlace(state, pos, 'platform'))) choices.push(['platform', C.builds.platform.name]);
       if (positions.some(pos => C.canPlace(state, pos, 'dismantle'))) choices.push(['dismantle', 'Разобрать']);
       if (C.placementCells(state, positions, 'cancel').length) choices.push(['cancel', 'Отменить приказы']);
       for (const [order, label] of choices) {
@@ -964,13 +1051,22 @@
       }), 'primary', !!state.result));
     }
   }
-  function applyArea(cells) {
-    const count = zoneEdit ? C.editZone(state, cells, zoneEdit, placing === 'expandZone') :
-      C.queuePlacement(state, cells, placing, placementRotation);
+  function applyArea(cells, zone = zoneEdit) {
+    const count = zone ? C.editZone(state, cells, zone, placing !== 'trimZone') :
+      command({ kind: 'place', cells, type: placing, rotation: placementRotation });
     if (count) save();
-    if (zoneEdit && placing === 'trimZone' && !C.zoneCells(state, zoneEdit).length) {
+    if (zone?.type === 'stockpile' && placing !== 'trimZone') {
+      if (count) message('Склад расширен · +' + plural(count, ['клетка', 'клетки', 'клеток']), true);
+      else message(stockpileExpansionHint(zone, cells), true);
+      return;
+    }
+    if (zone && placing === 'trimZone' && !C.zoneCells(state, zone).length) {
       stopPlacement();
       return;
+    }
+    if (C.walls.includes(placing)) {
+      if (count) return placementHint();
+      if (cells.length === 1) return message(placementProblem(cells[0], placing), true);
     }
     if (!count) message(placing === 'cancel' ? 'На участке нет заданий' : placing === 'chopArea' ? 'Нет доступных деревьев' :
       placing === 'berryArea' ? 'Нет доступных спелых ягод' : placing === 'fish' ? 'Выберите воду у доступного берега' : 'Нет подходящих клеток', true);
@@ -994,7 +1090,7 @@
     if (state.result) return;
     if (!C.setOrder(state, pos, type, placing === type ? placementRotation : undefined)) {
       if (sheet.open) close();
-      message(C.footprintSizes[type] ? 'Освободите место под весь контур и оставьте проход' : 'Нужна свободная доступная клетка', !!placing);
+      message(placementProblem(pos, type, placing === type ? placementRotation : undefined), !!placing);
       return;
     }
     target = C.buildingAnchor(state, pos);
@@ -1060,15 +1156,6 @@
       return;
     }
     if (moveTargeting) { moveSelected(pos); return; }
-    if (!placing && C.stationTravelers(state).some(courier => courier.pos === pos)) {
-      open('station');
-      return;
-    }
-    if (!placing && !zoneEdit && (C.knownFactions(state).some(group => group.pos === pos) ||
-        state.valley.prisoners.some(prisoner => prisoner.pos === pos && prisoner.status !== 'captive'))) {
-      open('factions');
-      return;
-    }
     if (panel === 'defense' || panel === 'defensePost') {
       const post = C.guardPlanPosts(state).find(entry => entry.pos === pos);
       if (post) { openDefensePost(post.id); return; }
@@ -1083,7 +1170,11 @@
       return;
     }
     const anchor = C.buildingAnchor(state, pos), tile = state.tiles[anchor];
-    const choices = [];
+    const visitors = visitorsAt(pos);
+    const choices = visitors.map(entry => ({ kind: 'visitor', id: entry.person.id }));
+    const foreignSite = C.knownFactions(state).some(group => group.pos === pos || C.ownerOf(state, pos) === group.id);
+    if (foreignSite || visitors.some(entry => entry.prisoner)) choices.push({ kind: 'factions' });
+    if (visitors.some(entry => entry.courier)) choices.push({ kind: 'station' });
     const trail = state.trails.locations.find(location => location.pos === pos);
     const den = ['wolfRun', 'watchDen'].find(id => state.outposts[id]?.pos === pos);
     const animals = animalsAt(pos);
@@ -1091,8 +1182,8 @@
     if (den) choices.push({ kind: 'den', id: den });
     for (const animal of animals) if (animal.threat) choices.push({ kind: 'animal', id: animal.id, animal });
     const tileChoice = { kind: 'tile', id: anchor };
-    if (anchor !== pos || tile.order || tile.floor || C.fireAt(state, anchor) || C.zoneAt(state, pos) || C.berryBush(tile) ||
-        !['grass', 'path', 'water', 'pond'].includes(tile.type)) choices.push(tileChoice);
+    if (!foreignSite && (anchor !== pos || tile.order || tile.floor || C.fireAt(state, anchor) || C.zoneAt(state, pos) || C.berryBush(tile) ||
+        !['grass', 'path', 'water', 'pond'].includes(tile.type))) choices.push(tileChoice);
     for (const item of state.piles) if (item.pos === pos) choices.push({ kind: 'pile', id: item });
     for (const item of state.stacks) if (item.pos === pos) choices.push({ kind: 'stack', id: item });
     for (const animal of animals) if (!animal.threat) choices.push({ kind: 'animal', id: animal.id, animal });
@@ -1103,9 +1194,11 @@
       choice.kind === mapSelection.kind && choice.id === mapSelection.id) : -1;
     const choice = choices[(previous + 1) % choices.length];
     if (choice.kind === 'person') selectSettlers([choice.person]);
+    else if (choice.kind === 'visitor') inspectVisitor(choice.id);
     else {
       selectedGroup.clear(); selected = null; view.follow = null; target = anchor;
-      if (choice.kind === 'route') inspectRoute(choice.id);
+      if (choice.kind === 'factions' || choice.kind === 'station') open(choice.kind);
+      else if (choice.kind === 'route') inspectRoute(choice.id);
       else if (choice.kind === 'den') inspectDen(choice.id, choices.length === 1);
       else if (choice.kind === 'animal') inspectAnimal(choice.animal);
       else if (choice.kind === 'tile') open('tile', null, pos);
@@ -1134,10 +1227,11 @@
     return rotation % 2 ? height + ' × ' + width : width + ' × ' + height;
   }
   const toolName = type => ({ cancel: 'Отмена чертежей и работ', dismantle: 'Разобрать',
-    chopArea: 'Срубить дерево', berryArea: 'Собирать ягоды', mineArea: 'Добыть руду и камень', clearArea: 'Срезать растения', fish: 'Рыбалка', stockpile: 'Складская зона',
+    chopArea: 'Срубить дерево', berryArea: 'Собирать ягоды', mineArea: 'Добыть руду и камень', clearArea: 'Расчистить с корнем', fish: 'Рыбалка', stockpile: 'Складская зона',
     removeStockpile: 'Убрать склад', expandZone: 'Расширить зону', trimZone: 'Сократить зону' })[type] ?? C.project(type).name;
   function placementHint(status) {
     const help = placing === 'fish' ? 'отметьте воду у берега' :
+      placing === 'stockpile' ? 'тяните от склада для расширения' :
       placing === 'expandZone' ? 'отметьте соседние клетки' : placing === 'trimZone' ? 'отметьте клетки внутри зоны' :
       batchPlacement() ? 'касание или протяжка' : 'коснитесь подходящей клетки';
     const turn = placementRotation === undefined ? '' : ' · ' + placementRotation * 90 + '°';
@@ -1147,6 +1241,7 @@
   function rotatePlacement(step) {
     if (moveTargeting === 'reinstall') {
       placementRotation = (placementRotation + step + 4) % 4;
+      updateDraft();
       return;
     }
     if (!C.rotatableBuilds.includes(placing)) return;
@@ -1161,7 +1256,7 @@
   }
   function selectTool(id, contour = false, copy, area = null) {
     if (panel === 'objectSelection' && objectSelection?.tiles &&
-        ['cancel', 'dismantle', 'chopArea', 'berryArea', 'mineArea', 'clearArea', 'fish'].includes(id)) {
+        ['cancel', 'dismantle', 'chopArea', 'berryArea', 'mineArea', 'clearArea', 'fish', 'platform'].includes(id)) {
       applyTileSelectionOrder(id);
       return;
     }
@@ -1179,7 +1274,7 @@
     placementHint();
   }
   const toolGroups = [
-    ['Конструкции', ['wall', 'door', 'floor', 'roof', 'fence', 'fenceGate', 'barricade', 'stoneWall', 'stoneFloor', 'blockWall', 'tileFloor', 'ironWall',
+    ['Конструкции', ['wall', 'door', 'floor', 'platform', 'roof', 'fence', 'fenceGate', 'barricade', 'stoneWall', 'stoneFloor', 'blockWall', 'tileFloor', 'ironWall',
       'removeFloor', 'removeRoof']],
     ['Мебель', ['sleepSpot', 'bed', 'table', 'bench', 'shelf', 'hospitalBed', 'stove', 'lamp', 'grave']],
     ['Хозяйство', ['kitchen', 'butcherTable', 'researchBench', 'dryingRack', 'cistern', 'stonecutter', 'smelter', 'gearBench', 'pen', 'beacon']],
@@ -1189,7 +1284,7 @@
   let buildCategory = 0;
   const toolIcons = { dismantle: 'hammer', cancel: 'close', removeFloor: 'hammer', removeRoof: 'roof', roof: 'roof',
     chopArea: 'axe', berryArea: 'berries', mineArea: 'stone', clearArea: 'wood', fish: 'fish',
-    stockpile: 'stockpile', removeStockpile: 'close' };
+    stockpile: 'stockpile', removeStockpile: 'close', platform: 'hammer' };
   const toolShortcuts = { cancel: 'C', dismantle: 'X', chopArea: 'H', berryArea: 'J', mineArea: 'G', clearArea: 'Y' };
   function buildCopySpec(pos) {
     const tile = state.tiles[C.buildingAnchor(state, pos)];
@@ -1264,6 +1359,7 @@
     if (saveConflict && name !== 'saveConflict') return;
     if (name !== 'perk') endLevelUp();
     resetMapSelection();
+    if (name !== 'visitor') inspectedId = null;
     if (name !== 'cargo') selectedCargo = null;
     if (name !== 'body') selectedBody = null;
     setCatalog(false);
@@ -1289,6 +1385,7 @@
     if (saveConflict) return;
     endLevelUp();
     resetMapSelection();
+    inspectedId = null;
     selectedCargo = null;
     selectedBody = null;
     panel = null;
@@ -1405,7 +1502,7 @@
       button.setAttribute('aria-pressed', String(C.workPriority(person, job) === value));
       button.disabled = !!state.result || person.dead;
       button.onclick = () => {
-        if (!C.setWorkPriority(state, person.id, job, value)) return;
+        if (!command({ kind: 'work', person: person.id, job, priority: value })) return;
         for (const option of options.children) option.setAttribute('aria-pressed', String(option === button));
         save(); hud(); updatePanel?.();
       };
@@ -1957,7 +2054,7 @@
       const progress = el('small');
       const bar = meter(0, false);
       const button = action(tech.name, tech.text, () => {
-        if (C.setResearch(state, state.research?.active === id ? null : id)) { save(); updatePanel(); }
+        if (command({ kind: 'research', topic: state.research?.active === id ? null : id })) { save(); updatePanel(); }
       }, 'research-project');
       button.append(progress, bar);
       const follow = tech.unlock ? action('Построить · ' + unlock, '', () => selectTool(tech.unlock)) :
@@ -2615,7 +2712,7 @@
       if (C.setOrder(state, pos, 'forage')) { save(); recenter(pos); message('Куст отмечен для сбора'); updatePanel(); }
     });
     const ration = action('Беречь пищу', 'Одна трапеза меньше · хуже настроение и больше усталость', () => {
-      if (C.setRations(state, 'light')) { save(); hud(); updatePanel(); }
+      if (command({ kind: 'rations', plan: 'light' })) { save(); hud(); updatePanel(); }
     });
     put(estimate, haul, berries, ration, action('Проверить поля', '', () => open('fields')),
       action('Охота и рыбалка', '', () => open('wildlife')));
@@ -2818,7 +2915,7 @@
     const choices = el('div', undefined, 'crop-choices');
     for (const [id, crop] of Object.entries(C.fieldCrops)) {
       const button = action(crop.name, crop.text + '.', () => {
-        if (C.setFieldCrop(state, pos, id)) save();
+        if (command({ kind: 'crop', pos, crop: id })) save();
         paintSheet();
       }, chosen === id ? 'chosen' : '', !!state.result);
       button.setAttribute('aria-pressed', String(chosen === id));
@@ -2915,11 +3012,14 @@
     const roof = state.tiles.findIndex(tile => tile.type === 'damagedHut' && !tile.order);
     if (roof >= 0) put(action('Повреждена крыша', 'Осмотреть хижину и запланировать ремонт', () => inspect(roof)));
   }
-  function zoneControls(zone) {
+  function zoneSizeControls(zone) {
     const tools = el('div', undefined, 'settings-options');
     tools.append(action('Расширить зону', '', () => selectTool('expandZone', false, undefined, zone), '', !!state.result),
       action('Сократить зону', zone.type === 'field' ? 'Убрать посевы с выбранных клеток' : '',
         () => selectTool('trimZone', false, undefined, zone), '', !!state.result));
+    put(tools);
+  }
+  function zoneRemovalControls(zone) {
     const remove = action('Удалить зону', '', () => {
       remove.hidden = true;
       confirm.hidden = false;
@@ -2937,7 +3037,7 @@
       confirm.hidden = true;
     }));
     confirm.append(el('p', zone.type === 'field' ? 'Все посевы этой зоны будут убраны.' : 'Припасы останутся на земле.'), choices);
-    put(tools, remove, confirm);
+    put(remove, confirm);
   }
   function paintArchive() {
     title('Архив экспедиций');
@@ -3012,14 +3112,17 @@
     put(action('Повторить карту', state.result ? 'Загрузить условия этой экспедиции' : 'Доступно после завершения текущего забега',
       () => openNewExpedition(report), 'primary', !state.result), action('К архиву', '', () => open('archive')));
   }
-  function openNewExpedition(replay) {
+  function openNewExpedition(replay, panelName = 'new') {
     const options = replay ?? state;
     scenario = options.scenario ?? 'pioneers';
     profession = options.profession ?? 'build';
     mode = options.mode ?? 'valley';
     kit = options.kit ?? 'balanced';
+    const previousCount = options.colonyCount ?? (replay ? 1 : guestSlotCount + 1);
+    colonySlots = Array.from({ length: guestSlotCount }, (_, index) =>
+      options.colonySlots?.[index] ?? (index < previousCount - 1 ? 'bot' : 'open'));
     seedCode = replay ? C.codeFor(replay.seed, replay.mapVersion) : '';
-    open('new');
+    open(panelName);
   }
   function startRun(options, seed) {
     state = Sim.create(seed ?? randomSeed(state.seed), meta, options);
@@ -3041,14 +3144,44 @@
     lastLog = state.log[0]; readJournal();
     close(); updateDraft(); message(''); recenter(C.campPosition(state), true); updateHealthAlerts(); hud(); save();
   }
-  function paintNew() {
-    title('Новая экспедиция');
+  function paintNew(restarting = false) {
+    title(restarting ? 'Перезапустить забег?' : 'Новая экспедиция');
+    if (restarting) description('Начало нового забега заменит текущее сохранение.');
     const size = el('p');
     function updateSize() {
       const { W, H } = Sim.forMap(C.mapFromCode(seedCode)?.mapVersion ?? 3);
       size.textContent = 'Карта · ' + W + ' × ' + H + ' клеток';
     }
     updateSize(); put(size);
+    section('Места в забеге');
+    const slots = el('div', undefined, 'expedition-slots');
+    const playerSlot = el('div', undefined, 'expedition-slot');
+    playerSlot.append(el('span', 'Место 1'), el('strong', 'Ты'));
+    slots.append(playerSlot);
+    const summary = el('p');
+    const updateSummary = () => {
+      const bots = colonySlots.filter(slot => slot === 'bot').length;
+      summary.textContent = 'Твоя колония' + (bots ? ' и ' + plural(bots, ['бот', 'бота', 'ботов']) : ' · одиночный забег');
+    };
+    for (const [index, slot] of colonySlots.entries()) {
+      const row = el('label', undefined, 'expedition-slot');
+      const select = el('select');
+      for (const [value, name] of [['bot', 'Бот'], ['open', 'Открытый слот']]) {
+        const option = el('option', name);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = slot;
+      select.addEventListener('change', () => {
+        colonySlots[index] = select.value;
+        updateSummary();
+      });
+      row.append(el('span', 'Место ' + (index + 2)), select);
+      slots.append(row);
+    }
+    updateSummary();
+    put(slots, summary);
+    description('Открытые места остаются пустыми при запуске.');
     section('Зима');
     const profiles = el('div', undefined, 'columns profiles');
     for (const [id, profile] of Object.entries(C.modes)) {
@@ -3087,7 +3220,7 @@
     feedback.setAttribute('role', 'status');
     label.append(input);
     input.addEventListener('input', () => { seedCode = input.value; feedback.textContent = ''; input.removeAttribute('aria-invalid'); updateSize(); });
-    put(label, feedback, action('Разжечь огонь', '', () => {
+    put(label, feedback, action(restarting ? 'Начать заново' : 'Разжечь огонь', '', () => {
       const map = seedCode.trim() ? C.mapFromCode(seedCode) : undefined;
       if (map === null) {
         input.setAttribute('aria-invalid', 'true');
@@ -3095,8 +3228,99 @@
         input.focus();
         return;
       }
-      startRun({ scenario, profession, mode, kit, mapVersion: map?.mapVersion }, map?.seed);
+      startRun({ scenario, profession, mode, kit, colonySlots, mapVersion: map?.mapVersion }, map?.seed);
     }, 'primary'));
+    if (restarting) put(action('Отмена', '', () => open('menu')));
+  }
+  function personVitals(c) {
+    const stats = el('div', undefined, 'stats');
+    const rows = [];
+    for (const [label, key, low] of [['Здоровье', 'hp', 55], ['Настроение', 'mood', 35], ['Силы', 'energy', 25], ['Голод', 'hunger', -1]]) {
+      const row = el('div', undefined, 'stat');
+      const amount = el('b'), bar = meter(0, false);
+      row.append(el('span', label), amount, bar);
+      stats.append(row);
+      rows.push({ amount, bar, key, low });
+    }
+    function refresh(hp = c.hp) {
+      for (const { amount, bar, key, low } of rows) {
+        const value = Math.round(key === 'hp' ? hp : c[key]);
+        if (amount.textContent === value + '%') continue;
+        amount.textContent = value + '%';
+        bar.firstElementChild.style.width = value + '%';
+        bar.classList.toggle('warning', value < low || (key === 'hunger' && value > 47));
+      }
+    }
+    return { stats, refresh };
+  }
+  function personSkills(c) {
+    section('Навыки');
+    const skills = [];
+    for (const [job, info] of Object.entries(C.workTypes)) {
+      const skill = c.skills[job];
+      if (!skill) continue;
+      const row = el('p');
+      put(row);
+      skills.push(() => {
+        row.hidden = job !== c.job && skill.level === 1 && !skill.xp;
+        if (row.hidden) return;
+        const text = info.name + ' · ур. ' + skill.level + ' · ' + skill.xp + '/' + C.xpTarget(skill.level) + ' опыта';
+        if (row.textContent !== text) row.textContent = text;
+      });
+    }
+    if (c.perks.length) {
+      section('Способности');
+      for (const id of new Set(c.perks)) {
+        const perk = C.perks.find(p => p.id === id);
+        const rank = c.perks.filter(key => key === id).length;
+        put(perkCard(perk, rank));
+      }
+    }
+    return () => skills.forEach(refresh => refresh());
+  }
+  const factionStance = { neutral: 'Нейтральны', allied: 'Союзники', hostile: 'Враждебны' };
+  function visitorActivity({ person, group, trip, raider, prisoner, trading, marching, courier }) {
+    if (prisoner) return prisoner.status === 'ordered' ? 'Ранен · ждёт конвоя' : 'Ранен · не может идти';
+    if (raider) return 'Налётчик · ' + (C.animalBehavior[raider.behavior] ?? 'В бою');
+    if (trip) return trip.feral ? 'Одичал' : trip.target !== undefined ? 'Ищет новый дом' : 'Живёт один';
+    if (courier) return 'Курьер дорожной станции';
+    if (trading) return group.visit.blocked ? 'Торговый путь перекрыт' :
+      group.visit.delivered ? 'Несёт оплату домой' : 'Везёт товары на обмен';
+    if (marching) return group.mission.returning ? 'Возвращается из набега' : 'Идёт в набег';
+    if (person.casualty) return casualtyText(C.casualtyStatus(group, person));
+    if (C.journeyOf(group, person)) return 'Отправляется в поход';
+    return person.drafted && !person.task ? 'В боевом режиме' : taskLabel(person.task);
+  }
+  function paintVisitor() {
+    const current = () => visitorsOnMap().find(entry => entry.person.id === inspectedId);
+    const c = current()?.person;
+    if (!c) { close(); return; }
+    title(c.name + ' · ' + C.jobs[c.job]);
+    const affiliation = el('p', undefined, 'shelter-status'), activity = el('p');
+    const { stats, refresh } = personVitals(c);
+    const portrait = el('div', undefined, 'person-heading');
+    portrait.append(portraitFor(c), el('p', c.bio));
+    const details = el('p');
+    put(affiliation, activity, stats, details, portrait);
+    description(C.traits[c.trait].join(' · '));
+    const refreshSkills = personSkills(c);
+    const perks = c.perks.length;
+    updatePanel = () => {
+      const entry = current();
+      if (!entry) { close(); return; }
+      if (entry.person !== c || c.perks.length !== perks) { paintSheet(); return; }
+      const { group, raider } = entry;
+      affiliation.textContent = group === state ? 'Наше поселение' : group ?
+        group.name + ' · ' + factionStance[group.stance] : entry.trip ? 'Без поселения' :
+        entry.prisoner ? 'Пленный' : 'Дорожная станция';
+      activity.textContent = [condition(c), visitorActivity(entry)].filter(Boolean).join(' · ');
+      details.textContent = [C.equipment[c.gear]?.name, c.carry && 'Несёт ' + c.carry.amount + ' ' + C.cargoLabel(state, c.carry.key)]
+        .filter(Boolean).join(' · ');
+      details.hidden = !details.textContent;
+      refresh(raider ? 100 * C.animalHP(raider) / C.species.raider.hp : c.hp);
+      refreshSkills();
+    };
+    updatePanel();
   }
   function paintSheet() {
     updateAnimalCard = null;
@@ -3140,7 +3364,7 @@
           audio.setMusic(settings.music);
           save(); paintSheet();
         }, settings.music ? 'chosen' : ''));
-      put(action('Перезапустить забег', 'Начать заново на случайной карте', () => open('restart')));
+      put(action('Перезапустить забег', 'Настроить места, старт и карту', () => openNewExpedition(null, 'restart')));
       if (!state.result) {
         const bot = action('Автобот', 'Выживает без срока, развивает лагерь и принимает поселенцев', toggleAutoColony,
           state.autoColony ? 'chosen' : '');
@@ -3172,19 +3396,25 @@
       const groups = C.knownFactions(state);
       const diplomacyState = () => [
         ...C.knownFactions(state).map(group => [group.id, group.reputation, group.stance, group.members.length, group.lastNews,
-          group.food, group.wood, group.meds, group.visit?.delivered, group.visit?.blocked,
+          group.plan?.goal, group.mission?.envoy, state.mission?.envoy, state.tick >= (state.raidReadyAt ?? 0), group.food, group.wood, group.meds, group.visit?.delivered, group.visit?.blocked,
           !!group.visit && C.exploredCell(state, C.factionTrade(state, group).envoy?.pos), state.tick >= (group.nextContact ?? 0)].join(',')),
         ...state.valley.prisoners.map(captive => [captive.person.id, captive.status, state.tick - captive.since >= C.DAY].join(',')),
-        state.stock.food, state.stock.wood
+        state.valley.wanderers.map(w => w.person.id + '-' + w.feral), state.stock.food, state.stock.wood
       ].join('/');
       const lastDiplomacyState = diplomacyState();
       updatePanel = () => { if (diplomacyState() !== lastDiplomacyState) paintSheet(); };
-      if (!groups.length) description('Исследуйте долину, чтобы встретить её жителей.');
+      if (!groups.length) description(state.colonyCount === 1 ? 'В этой экспедиции нет соседних поселений.' : 'Исследуйте долину, чтобы встретить её жителей.');
+      for (const w of state.valley.wanderers) {
+        if (w.origin === -1 || C.exploredCell(state, w.person.pos)) description(w.person.name +
+          (w.feral ? ' · одичал' : w.target !== undefined ? ' · ищет новый дом' : ' · живёт один'));
+      }
       for (const group of groups) {
         if (group.disbanded) continue;
-        const stance = { neutral: 'Нейтральны', allied: 'Союзники', hostile: 'Враждебны' }[group.stance];
+        const stance = factionStance[group.stance];
         put(el('h3', group.name));
-        description(stance + ' · отношения ' + group.reputation + ' · жителей ' + group.members.length);
+        description(stance + ' · отношения ' + group.reputation + ' · жителей ' + C.living(group).length);
+        if (group.plan) description(group.plan.style + ' · ' + group.plan.goal);
+        description('Посевы · ' + (C.buildings(group, 'field') + C.buildings(group, 'plot')) + ' · спальные места · ' + C.shelters(group));
         description('Запасы · ' + group.food + ' еды · ' + group.wood + ' древесины' + (group.meds ? ' · ' + group.meds + ' лекарств' : ''));
         description(group.lastNews);
         const relations = groups.filter(other => other !== group).map(other => other.name + ' ' + C.factionRelation(group, other));
@@ -3196,19 +3426,21 @@
         const { offer, envoy, reason, visit } = C.factionTrade(state, group);
         if (visit) {
           const label = visit.delivered ? 'Посланник несёт оплату домой' : visit.blocked ? 'Маршрут обмена перекрыт' :
-            state.threats.active ? 'Посланник пережидает угрозу' : 'Груз в пути к лагерю';
+            visit.buyer >= 0 ? 'Обмен между соседями' : 'Груз в пути к лагерю';
           description(label + (envoy ? ' · ' + envoy.name : ''));
           if (envoy && C.exploredCell(state, envoy.pos)) put(action('Показать посланника', '', () => { recenter(envoy.pos, true); close(); }));
         }
-        const delay = !!visit || state.tick < (group.nextContact ?? 0);
+        const delay = !!visit || !!group.mission || !!state.mission || state.tick < (group.nextContact ?? 0);
         const paid = offer.pay === 'food' ? 'пищи' : 'древесины';
         const methods = [
           ['gift', 'Отправить припасы', '−5 пищи', state.stock.food < 5],
           ['trade', 'Заказать обмен', '−' + offer.cost + ' ' + paid + ' · ' + T.supplies({ [offer.cargo]: offer.amount }) +
             (reason ? ' · ' + reason : ' после доставки'), !!reason],
           ['ally', 'Заключить союз', 'Отношения от 45', group.stance !== 'neutral' || group.reputation < 45],
-          ['recruit', 'Пригласить поселенца', 'Отношения от 64 · −6 пищи', group.stance !== 'allied' || group.reputation < 64 || group.members.length < 2],
+          ['recruit', 'Пригласить поселенца', 'Отношения от 64 · −6 пищи', group.stance !== 'allied' || group.reputation < 64 || C.living(group).length < 2],
           ['unite', 'Объединить поселения', 'Отношения от 80 · 5 пищи на жителя', group.stance !== 'allied' || group.reputation < 80],
+          ['raid', 'Отправить в набег', 'Нужны война и двое поселенцев в лагере', group.stance !== 'hostile' ||
+            !!state.threats.active || !!group.threats.active || C.campCrew(state).length < 2 || state.tick < (state.raidReadyAt ?? 0)],
           group.stance === 'hostile' ? ['truce', 'Предложить перемирие', '−5 пищи', state.stock.food < 5] :
             ['war', 'Объявить войну', '', false],
         ];
@@ -3230,6 +3462,7 @@
       }
     } else if (panel === 'tempo') {
       title('Темп 1×');
+      description('Эти настройки действуют на все поселения.');
       for (const [kind, name] of Object.entries(tempoLabels)) {
         const label = el('label', undefined, 'tempo-control');
         const input = el('input');
@@ -3336,7 +3569,7 @@
         const rations = el('div', undefined, 'columns');
         for (const [id, plan] of Object.entries(C.rations)) {
           rations.append(action(plan.name, plan.text, () => {
-            C.setRations(state, id); save(); paintSheet();
+            command({ kind: 'rations', plan: id }); save(); paintSheet();
           }, (state.rations ?? 'full') === id ? 'chosen' : ''));
         }
         put(rations);
@@ -3363,12 +3596,7 @@
       description('F10 — включить или отключить туман войны.');
       description('F1 — работы · F4 — домашние животные · F5 — живность и рудники · F7 — походы · F9 — летопись.');
     } else if (panel === 'restart') {
-      title('Перезапустить забег?');
-      description('Начнётся новый забег на случайной карте. Стартовые условия, наследие и настройки сохранятся.');
-      put(action('Начать заново', '', () => {
-        const { scenario, profession, mode, kit } = state;
-        startRun({ scenario, profession, mode, kit });
-      }, 'primary'), action('Отмена', '', () => open('menu')));
+      paintNew(true);
     } else if (panel === 'abandon') {
       title('Свернуть лагерь?');
       description('Лагерь будет закрыт, а итоги экспедиции попадут в архив.');
@@ -3509,6 +3737,7 @@
         tile.type === 'tree' && tile.biome === 'birch' ? 'Берёза' : C.berryBush(tile) ? 'Ягодный куст' : tileLabels[tile.type] ?? C.builds[tile.type]?.name);
       put(cover);
       refreshCover();
+      if (zone?.type === 'stockpile') zoneSizeControls(zone);
       const fire = C.fireStatus(state, target);
       if (fire) {
         const detail = fire.worker ? fire.working ? `${fire.worker} тушит · ${fire.progress}/${fire.required}` :
@@ -3548,15 +3777,23 @@
       if (tile.stockpile) {
         refreshStation = stockpileControls(target);
       }
-      if (zone?.type === 'field') fieldControls(target);
-      if (zone) zoneControls(zone);
+      if (zone?.type === 'field') {
+        fieldControls(target);
+        zoneSizeControls(zone);
+      }
+      if (zone) zoneRemovalControls(zone);
       if (tile.order && !C.buildLayer(tile.order)) {
         const job = tile.order === 'reinstall' ? 'install' : C.project(tile.order) ? 'build' : tile.order;
         const clearing = tile.afterCut || state.tiles[clearingPart()]?.order;
         const orderName = job === 'install' ? 'Перенести предмет' : C.project(plan)?.name ?? C.gathering[tile.order]?.name ??
-          (job === 'clearPlants' ? 'Срезать растения' : job === 'forage' ? 'Сбор ягод' : 'Рубка');
+          (tile.uproot || job === 'clearPlants' ? 'Расчистить с корнем' : job === 'forage' ? 'Сбор ягод' : 'Рубка');
         description('В очереди · ' + orderName);
-        if (clearing) description('Сначала поселенцы расчистят место под постройку.');
+        if (clearing) {
+          const first = tile.afterCut ? tile : state.tiles[clearingPart()];
+          description(first.order === 'wood' ? 'Перед стройкой поселенцы срубят дерево и уберут пень.' :
+            first.order === 'clearPlants' ? 'Перед стройкой поселенцы расчистят клетку от растений.' :
+              'Сначала поселенцы расчистят место под постройку.');
+        }
         const labor = el('p');
         put(labor);
         const refreshZone = refreshStation;
@@ -3588,7 +3825,8 @@
           put(action('Заменить чертёж дверью', '3 древесины', () => queueBuild(target, 'door')));
         if (plan && C.canPlace(state, target, 'fenceGate'))
           put(action('Заменить чертёж калиткой', '2 древесины', () => queueBuild(target, 'fenceGate')));
-        if (!plan && C.plantJob(tile) === tile.order) put(action('Выбрать постройку', 'После расчистки', () => open('build', target)));
+        if (!plan && C.plantJob(tile) && C.canPlace(state, target, 'wall'))
+          put(action('Выбрать постройку', 'После расчистки', () => open('build', target)));
         if (job !== 'install') put(action('Снять задание', '', () => { C.setOrder(state, target, null); save(); close(); }));
       } else if (tile.type === 'grave') {
         const deceased = state.colonists.find(c => c.id === tile.buried);
@@ -3655,6 +3893,9 @@
           put(action('Поставить дверь в стене', '3 древесины', () => queueBuild(target, 'door')));
         }
         else if (tile.type === 'stove') description('Жаровня защищает от мороза в закрытой комнате.');
+        else if (tile.type === 'platform') {
+          put(action('Выбрать постройку', 'Деревянный фундамент над водой', () => open('build', target)));
+        }
         else if (tile.floor && !C.indoorTiles(state)[target]) description('Пол под открытым небом.');
         if (tile.floor && ['grass', 'stump', 'path'].includes(tile.type)) {
           put(action('Выбрать постройку', '', () => open('build', target)));
@@ -3683,7 +3924,7 @@
       } else if (tile.type === 'tree') {
         if (tile.biome === 'birch') description('Берёза отрастает после рубки быстрее хвойных деревьев.');
       } else if (['grass', 'stump', 'path'].includes(tile.type)) {
-        put(action('Выбрать постройку', '', () => open('build', target)));
+        put(action('Выбрать постройку', C.berryBush(tile) ? 'Куст срежут перед стройкой' : '', () => open('build', target)));
       } else if (C.crops.includes(tile.type)) {
         const status = el('p'), detail = el('p'), growth = meter(0, false);
         put(status, growth, detail);
@@ -3874,15 +4115,27 @@
         put(status, gather);
         refreshStation();
       }
-      if (!tile.order && C.plantJob(tile)) {
-        const tree = tile.type === 'tree';
-        put(action(tree ? 'Пометить для рубки' : 'Срезать растение', tree ? 'Заготовить древесину' : 'Освободить клетку для стройки', () => {
-          const queued = C.queuePlacement(state, [target], tree ? 'chopArea' : 'clearArea');
+      if (!tile.order && tile.type === 'tree') put(action('Пометить для рубки', 'Получить древесину. Пень даст новую поросль.', () => {
+        if (C.queuePlacement(state, [target], 'chopArea')) { save(); close(); }
+      }, 'primary', !!state.result));
+      if (C.canUproot(state, target)) {
+        const reward = tile.type === 'tree' ? 'Получить древесину и удалить пень' :
+          C.berryBush(tile) ? 'Собрать спелые ягоды и убрать куст' : 'Освободить клетку для стройки';
+        put(action(tile.type === 'stump' ? 'Выкорчевать пень' : 'Расчистить с корнем', reward, () => {
+          const queued = C.queuePlacement(state, [target], 'clearArea');
           close();
           if (queued) save();
           if (!queued) message('Нужна доступная клетка рядом с растением.');
-        }, tree ? 'primary' : '', !!state.result));
-        if (tile.type !== 'grass') put(action('Выбрать постройку', 'Поселенцы расчистят место перед стройкой', () => open('build', target)));
+        }, '', !!state.result));
+      }
+      if (!tile.order && ['tree', 'wildHerbs', 'reeds', 'rock', 'boulder', 'copperVein', 'ironVein'].includes(tile.type)) {
+        put(action('Выбрать постройку', 'Поселенцы расчистят место перед стройкой', () => open('build', target)));
+      }
+      if (C.canPlace(state, target, 'platform')) {
+        put(action('Построить платформу', C.builds.platform.cost + ' древесины', () => {
+          if (C.setOrder(state, target, 'platform')) { save(); paintSheet(); }
+          else message('Начните платформу у доступного берега или продолжите уже размеченный настил.', true);
+        }));
       }
       const surfaces = C.layerOrders(state, surfacePos);
       if (surfaces.length || ['floor', 'removeFloor', 'roof', 'removeRoof'].some(type => C.canPlace(state, surfacePos, type))) {
@@ -3918,6 +4171,8 @@
       if (C.canPlace(state, target, 'dismantle') && !['grass', 'stump', 'path'].includes(tile.type)) {
         put(action('Разобрать', 'Поселенец освободит место и вернёт часть материалов', () => queueBuild(target, 'dismantle')));
       }
+    } else if (panel === 'visitor') {
+      paintVisitor();
     } else if (panel === 'person') {
       const c = state.colonists.find(p => p.id === selected);
       title(c.name + ' · ' + C.jobs[c.job]);
@@ -4003,23 +4258,9 @@
         close();
       });
       put(destination, work, gear, bed, follow);
-      const stats = el('div', undefined, 'stats');
-      const vitals = [];
-      for (const [label, key, low] of [['Здоровье', 'hp', 55], ['Настроение', 'mood', 35], ['Силы', 'energy', 25], ['Голод', 'hunger', -1]]) {
-        const row = el('div', undefined, 'stat');
-        const amount = el('b'), bar = meter(0, false);
-        row.append(el('span', label), amount, bar);
-        stats.append(row);
-        vitals.push(() => {
-          const value = Math.round(c[key]);
-          if (amount.textContent !== value + '%') {
-            amount.textContent = value + '%';
-            bar.firstElementChild.style.width = value + '%';
-            bar.classList.toggle('warning', value < low || (key === 'hunger' && value > 47));
-          }
-        });
-      }
+      const { stats, refresh } = personVitals(c);
       updatePanel = () => {
+        if (!state.colonists.includes(c)) { close(); return; }
         refreshTactic();
         const trip = C.journeyOf(state, c);
         const casualty = C.casualtyStatus(state, c);
@@ -4064,9 +4305,9 @@
           C.equipment.sling.name + ' · точки на карте показывают свободную линию броска' : C.equipment[c.gear]?.name ?? 'Нет надетого снаряжения';
         if (gear.lastElementChild.textContent !== kit) gear.lastElementChild.textContent = kit;
         follow.hidden = c.dead || C.away(state, c);
-        vitals.forEach(update => update());
+        refresh();
+        refreshSkills();
       };
-      updatePanel();
       body.append(stats);
       const contacts = state.colonists.filter(other => other !== c).sort((a, b) => C.bond(state, c, b) - C.bond(state, c, a));
       if (contacts.length) {
@@ -4082,21 +4323,8 @@
         }
         put(list);
       }
-      section('Навыки');
-      for (const [job, info] of Object.entries(C.workTypes)) {
-        const skill = c.skills[job];
-        if (skill && (skill.level > 1 || skill.xp)) {
-          description(info.name + ' · ур. ' + skill.level + ' · ' + skill.xp + '/' + C.xpTarget(skill.level) + ' опыта');
-        }
-      }
-      if (c.perks.length) {
-        section('Способности');
-        for (const id of new Set(c.perks)) {
-          const perk = C.perks.find(p => p.id === id);
-          const rank = c.perks.filter(key => key === id).length;
-          put(perkCard(perk, rank));
-        }
-      }
+      const refreshSkills = personSkills(c);
+      updatePanel();
     } else if (panel === 'trails') {
       paintTrails();
     } else if (panel === 'route') {
@@ -4242,8 +4470,7 @@
     hud(); save();
   }
   function setSpeed(speed, resume = false) {
-    if (state.result || saveConflict) return;
-    state.speed = speed;
+    if (saveConflict || !C.setSpeed(state, speed)) return;
     if (resume) {
       state.pause = false;
       if (healthAlerts.length) updateHealthAlerts();
@@ -4257,6 +4484,7 @@
   $('center').onclick = centerCamp;
   $('show-roofs').onclick = () => {
     showRoofs = !showRoofs;
+    if (panel === 'visitor') updatePanel?.();
     const label = showRoofs ? 'Скрыть крыши' : 'Показать крыши';
     $('show-roofs').setAttribute('aria-pressed', showRoofs);
     $('show-roofs').setAttribute('aria-label', label);
@@ -4352,7 +4580,7 @@
     message(C.tactics[status.role].hint, true);
   }
   const fieldVerbs = {
-    wood: ['Срубить дерево', 'axe'], forage: ['Собрать ягоды', 'berries'], clearPlants: ['Срезать растение', 'axe'],
+    wood: ['Срубить дерево', 'axe'], forage: ['Собрать ягоды', 'berries'], clearPlants: ['Расчистить с корнем', 'axe'],
     fish: ['Ловить рыбу', 'fish'], farm: ['Собрать урожай', 'food'], sow: ['Засеять клетку', 'food'],
     herbs: ['Собрать лечебные травы', 'meds'], gather: ['Собрать дикие травы', 'meds'], salvage: ['Осмотреть стоянку', 'work'],
     millSalvage: ['Разобрать старую мельницу', 'hammer'], springGather: ['Собрать припасы у родника', 'food'],
@@ -4379,11 +4607,14 @@
     });
     const anchor = C.buildingAnchor(state, pos), object = state.tiles[anchor];
     const inspect = () => actOnTile(pos, view.height / 2);
+    for (const { person } of visitorsAt(pos)) {
+      add('Карточка · ' + person.name, 'work', () => inspectVisitor(person.id));
+    }
     const people = settlersAt(pos);
     const animals = animalsAt(pos);
-    const battle = crew.filter(person => person.drafted && person.hp >= 27 && person.energy >= 14 && C.workPriority(person, 'combat'));
+    const battle = crew.filter(person => C.canPursue(state, person));
     for (const animal of animals) {
-      if (C.activeHostile(animal) && battle.length) {
+      if (C.attackableHostile(animal) && battle.length) {
         change('Атаковать · ' + C.animalName(animal), 'hunt', () => C.orderAttack(state, battle.map(c => c.id), animal.id));
         for (const person of battle) {
           const role = C.equipment[person.gear]?.role;
@@ -4391,11 +4622,13 @@
             change('Вызов · ' + person.name, 'shield', () => C.orderTactic(state, person.id, animal.id));
           }
         }
-      } else if (animal.order) change('Снять задание · ' + C.animalName(animal), 'close', () => C.orderAnimal(state, animal.id, null));
+        if (C.activeHostile(animal)) continue;
+      }
+      if (animal.order) change('Снять задание · ' + C.animalName(animal), 'close', () => C.orderAnimal(state, animal.id, null));
       else if (!animal.threat && animal.kind !== 'wolf' && !C.domesticated(animal)) {
         if (!C.animalRestriction(state, animal, 'hunt')) change('Охотиться · ' + C.animalName(animal), 'hunt', () => C.orderAnimal(state, animal.id, 'hunt'));
         if (!C.animalRestriction(state, animal, 'tame')) change('Приручить · ' + C.animalName(animal), 'food', () => C.orderAnimal(state, animal.id, 'tame'));
-      } else if (!C.activeHostile(animal) || !battle.length) add('Осмотреть · ' + C.animalName(animal), 'work', () => inspectAnimal(animal));
+      } else add('Осмотреть · ' + C.animalName(animal), 'work', () => inspectAnimal(animal));
     }
     for (const person of people) {
       if (person.casualty) change((person.casualty.urgent ? 'Снять приоритет спасения · ' : 'Спасти в первую очередь · ') + person.name,
@@ -4430,9 +4663,14 @@
     if (prisoner && C.campCrew(state).some(c => !c.casualty && C.distance(c.pos, pos) <= 6)) {
       change('Взять в плен · ' + prisoner.person.name, 'work', () => C.prisonerAction(state, prisoner.person.id, 'capture'));
     }
-    if (C.knownFactions(state).some(faction => faction.pos === pos)) add('Открыть поселение', 'camp', () => open('factions'));
+    if (C.knownFactions(state).some(faction => faction.pos === pos || C.ownerOf(state, pos) === faction.id)) add('Открыть поселение', 'camp', () => open('factions'));
     if (ids.length && C.standable(tile, state.tiles) && !(C.berryBush(tile) && orders.length) && !animals.some(C.activeHostile)) add('Идти сюда', 'compass', move);
-    if (!orders.length && (C.project(object.type) || C.zoneAt(state, pos) || state.trails.locations.some(site => site.pos === pos))) {
+    const zone = C.zoneAt(state, pos);
+    if (!ids.length && zone?.type === 'stockpile') {
+      add('Расширить склад', 'stockpile', () => selectTool('expandZone', false, undefined, zone));
+      add('Осмотреть склад', 'work', () => { target = pos; open('tile'); });
+    }
+    if (!orders.length && (C.project(object.type) || zone || state.trails.locations.some(site => site.pos === pos))) {
       add('Осмотреть', 'work', inspect);
     }
     return orders;
@@ -4706,9 +4944,9 @@
       const defense = moveTargeting === 'post' || panel === 'defensePost' ? { selected: defensePerson } :
         panel === 'defense' || moveTargeting === 'inspectPosts' || moveTargeting === 'raidShelter' ? {} : null;
       const ordering = moveTargeting === 'tactic' && state.colonists.find(c => c.id === tactician);
-      A.render(canvas, state, view, animationTime, blend, selected, animal === null ? target : null, placing, draft, validDraft, effects, reduceMotion.matches,
+      A.render(canvas, state, view, animationTime, blend, inspectedId ?? selected, animal === null ? target : null, placing, draft, validDraft, effects, reduceMotion.matches,
         settings.graphics, { rotation: placementRotation, group: selectedGroup, objectSelection, showRoofs: showRoofs && !levelUp,
-          selectionBox, zoneEdit, showStockpiles: showStockpiles && !levelUp, lighting: settings.lighting,
+          selectionBox, zoneEdit: draftZone, showStockpiles: showStockpiles && !levelUp, lighting: settings.lighting,
           reinstall: moveTargeting === 'reinstall' && reinstallHover !== null && C.exploredCell(state, reinstallHover) ?
             { source: reinstallSource, target: reinstallHover, rotation: placementRotation } : null,
           ambientTime: now, ambientMotion: ambientMotionEnabled(),

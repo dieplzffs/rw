@@ -223,6 +223,11 @@ h2{font-family:Georgia,serif;font-weight:normal}
 .seed-label{display:grid;gap:5px;color:var(--muted);font-size:12px}
 .seed-label input{border:1px solid #646a51;border-radius:8px;background:#171e18;color:var(--cream);min-height:44px;padding:6px 9px;font:16px system-ui}
 .seed-label input[aria-invalid=true]{border-color:#e79675}
+.expedition-slots{display:grid;gap:4px}
+.expedition-slot{display:grid;grid-template-columns:1fr minmax(0,1.75fr);align-items:center;gap:8px;
+  padding:4px 8px;min-height:44px;background:#293127;border:1px solid #474e3e;border-radius:8px}
+.expedition-slot select{width:100%;min-height:44px;border:1px solid #646a51;border-radius:6px;padding:4px 8px;
+  background:#171e18;color:var(--cream);font:16px system-ui}
 .seed-error{color:#e6a389}.seed-error:empty{display:none}
 .seed-code{padding:2px 4px;color:#f1c58c;background:#342d20;border-radius:4px;font-weight:700;letter-spacing:.1em}
 .brief-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}

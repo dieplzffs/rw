@@ -750,7 +750,9 @@ test('numeric speed shortcuts scale the 250-cell frontier clock at 1×, 3× and 
     const render = ColonyArt.render;
     ColonyArt.render = (canvas, state, view, time, ...args) => {
       window.frontierTick = state.tick;
-      window.frontierFrame = { time, realTime: performance.now() };
+      window.frontierFrame = { time, realTime: performance.now(), speed: state.speed, pause: state.pause,
+        synced: state.valley.groups.length > 0 && state.valley.groups.every(g =>
+          g.tick === state.tick && g.speed === state.speed && g.pause === state.pause) };
       render(canvas, state, view, time, ...args);
     };
   });
@@ -768,6 +770,7 @@ test('numeric speed shortcuts scale the 250-cell frontier clock at 1×, 3× and 
     const advanced = (await liveTick()) - before;
     assert.ok(Math.abs(advanced - speed * 3) <= 1, `${speed}× advanced ${advanced} ticks`);
     const last = await liveFrame();
+    assert.ok(last.synced && !last.pause && last.speed === speed);
     assert.ok(last.realTime > first.realTime);
     assert.equal(last.time - first.time, (last.realTime - first.realTime) / 8);
   }
@@ -776,6 +779,8 @@ test('numeric speed shortcuts scale the 250-cell frontier clock at 1×, 3× and 
   const paused = await liveTick();
   await page.clock.runFor(500);
   assert.equal(await liveTick(), paused);
+  const stopped = await liveFrame();
+  assert.ok(stopped.synced && stopped.pause);
 });
 
 test('a new critical hunger alert pauses once and opens the affected settler', async t => {
@@ -1095,7 +1100,7 @@ test('the 250-cell map overview toggles with O and F8 and restores the previous 
   await page.getByRole('button', { name: 'Кровать', exact: true }).click();
   await page.mouse.click(550, 337);
   const saved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).state, key);
-  assert.ok(saved.terrain.details.some(([pos, tile]) => pos === saved.camp - 250 && tile.order === 'bed'));
+  assert.ok(saved.terrain.details.some(([pos, tile]) => pos === saved.camp - 250 && C.blueprint(tile) === 'bed'));
 });
 
 test('iPhone 13 viewport, touch construction, skill choice and reload', { timeout: gameWait(25000) }, async t => {
@@ -1296,13 +1301,16 @@ test('right click runs a single map order and offers a keyboard-operable menu fo
   await page.waitForFunction(() => window.contextCells);
   const [chop, berry, go, end] = await page.evaluate(() => window.contextCells);
   await page.mouse.click(...chop, { button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Действия на карте' });
+  assert.ok(await menu.getByRole('menuitem', { name: 'Расчистить с корнем' }).isVisible());
+  await menu.getByRole('menuitem', { name: 'Срубить дерево' }).click();
+  assert.ok(!(await snapshot(page)).state.tiles[tree].uproot);
   assert.equal((await snapshot(page)).state.colonists[0].task.job, 'wood');
   assert.equal(await page.getByRole('menu', { name: 'Действия на карте' }).isVisible(), false);
 
   await page.mouse.click(...berry, { button: 'right' });
-  const menu = page.getByRole('menu', { name: 'Действия на карте' });
   await menu.getByRole('menuitem', { name: 'Собрать ягоды' }).waitFor();
-  assert.ok(await menu.getByRole('menuitem', { name: 'Срезать растение' }).isVisible());
+  assert.ok(await menu.getByRole('menuitem', { name: 'Расчистить с корнем' }).isVisible());
   await page.keyboard.press('Escape');
   assert.equal(await menu.isVisible(), false);
   assert.equal((await snapshot(page)).state.tiles[bush].order, undefined);
@@ -1321,6 +1329,52 @@ test('right click runs a single map order and offers a keyboard-operable menu fo
   await page.mouse.click(...end, { button: 'right' });
   await page.keyboard.up('Shift');
   assert.deepEqual((await snapshot(page)).state.colonists[0].task.waypoints, [goal, stop]);
+});
+
+test('a tree and a berry bush offer uprooting alongside normal harvest on the phone', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const tree = C.home - C.W, bush = tree + 1;
+  state.tiles[tree] = { type: 'tree', variant: 0 };
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  const page = await mobile(t, { state, meta });
+  for (const [x, harvest] of [[195, 'Пометить для рубки'], [231, 'Собрать ягоды']]) {
+    await page.touchscreen.tap(x, 386);
+    await page.getByRole('button', { name: harvest }).waitFor();
+    await tap(page, 'Расчистить с корнем');
+  }
+  await page.reload();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[tree].order, 'wood');
+  assert.equal(saved.tiles[tree].uproot, true);
+  assert.equal(saved.tiles[bush].order, 'clearPlants');
+});
+
+test('a retreating wolf can be inspected or attacked by right click and long press', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const center = C.campPosition(state), [fighter] = state.colonists, pos = center - 5 * C.W;
+  for (let y = 0; y <= 5; y++) state.tiles[center - y * C.W] = { type: 'grass', variant: 0 };
+  Object.assign(fighter, { pos: center, from: center, drafted: true });
+  const wolf = { id: 501, kind: 'wolf', pos, from: pos, origin: center - 10 * C.W, hp: 1, threat: true, behavior: 'withdrawing' };
+  state.animals = [wolf];
+  state.threats.active = { kind: 'pack', name: 'Волчья стая', phase: 'retreat', until: 36, count: 1, pos };
+  state.pause = true;
+  for (const desktop of [true, false]) {
+    const page = await mobile(t, { state, meta }, desktop);
+    await page.locator(`.person[data-person="${fighter.id}"]`).click();
+    if (desktop) await page.mouse.click(550, 126, { button: 'right' });
+    else {
+      const touch = await page.context().newCDPSession(page);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 241 }] });
+      await page.getByRole('menu', { name: 'Действия на карте' }).waitFor({ timeout: 3000 });
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+    const menu = page.getByRole('menu', { name: 'Действия на карте' });
+    assert.ok(await menu.getByRole('menuitem', { name: 'Осмотреть · Волк' }).isVisible());
+    await menu.getByRole('menuitem', { name: 'Атаковать · Волк' }).click();
+    const [saved] = (await snapshot(page)).state.colonists;
+    assert.equal(saved.task.job, 'engage');
+    assert.equal(saved.task.animal, wolf.id);
+  }
 });
 
 test('holding a berry bush on the phone opens the same contextual commands', async t => {
@@ -1351,6 +1405,157 @@ test('holding a berry bush on the phone opens the same contextual commands', asy
   const menu = page.getByRole('menu', { name: 'Действия на карте' });
   await menu.getByRole('menuitem', { name: 'Собрать ягоды' }).tap();
   assert.equal((await snapshot(page)).state.tiles[pos].order, 'forage');
+});
+
+test('visitors on a colony floor have read-only cards and never receive player orders', async t => {
+  for (const desktop of [false, true]) await t.test(desktop ? 'mouse' : 'touch', async t => {
+    const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers', colonyCount: 2 });
+    const pos = C.home - C.W, g = state.valley.groups[0], resident = g.members[0];
+    Object.assign(g, { met: true, autoColony: false, pos });
+    Object.assign(resident, { pos, from: pos, hp: 72, mood: 65, energy: 55, hunger: 14, sick: 8, ailment: 'fever' });
+    resident.skills.build = { level: 3, xp: 2 };
+    state.tiles[pos] = { type: 'grass', floor: true, floorKind: 'floor', colony: g.id };
+    state.animals = []; state.piles = []; state.stacks = [];
+    const page = await mobile(t, { state, meta }, desktop);
+    const click = () => desktop ? page.mouse.click(550, 337) : page.touchscreen.tap(195, 386);
+    await click();
+    const sheet = page.locator('#sheet');
+    assert.equal(await sheet.getAttribute('data-panel'), 'visitor');
+    assert.ok((await page.locator('#sheet-title').innerText()).includes(resident.name));
+    assert.ok((await sheet.innerText()).includes(g.name));
+    assert.ok((await sheet.innerText()).includes(C.ailments.fever));
+    assert.ok((await sheet.innerText()).includes('ур. 3'));
+    assert.deepEqual(await sheet.locator('.stat > b').allTextContents(), ['72%', '65%', '55%', '14%']);
+    assert.equal(await page.locator('#sheet-body button').count(), 0);
+    await page.keyboard.press('KeyR');
+    assert.ok(!(await snapshot(page)).state.valley.groups[0].members[0].drafted);
+    await click();
+    assert.equal(await sheet.getAttribute('data-panel'), 'factions');
+    await page.locator('#close').click();
+    if (desktop) {
+      await page.mouse.click(550, 337, { button: 'right' });
+      await page.getByRole('menuitem', { name: 'Карточка · ' + resident.name }).click();
+      assert.equal(await sheet.getAttribute('data-panel'), 'visitor');
+      await page.locator('#close').click();
+    }
+    await page.locator('.person[data-person="0"]').click();
+    assert.equal(await sheet.getAttribute('data-panel'), 'person');
+    await sheet.getByRole('button', { name: 'Назначить работы' }).waitFor();
+  });
+});
+
+test('wanderers, faction raiders and fallen prisoners can be inspected at their actual cells', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers', colonyCount: 2 });
+  const faction = state.valley.groups[0], pos = C.home - C.W;
+  const [roamer, prisoner] = faction.members.splice(1);
+  const fighter = faction.members[0];
+  for (const cell of [pos - 1, pos, pos + 1]) state.tiles[cell] = { type: 'grass', variant: 0 };
+  roamer.pos = roamer.from = pos - 1;
+  state.valley.wanderers.push({ person: roamer, leftAt: 0, origin: faction.id, feral: true });
+  state.valley.prisoners.push({ person: prisoner, pos, faction: faction.id, status: 'down', until: 30 });
+  state.animals = [{ id: 501, kind: 'raider', name: fighter.name, appearance: fighter.appearance, hp: 11,
+    settler: fighter.id, faction: faction.id, pos: pos + 1, from: pos + 1, origin: pos + 1, threat: true, behavior: 'raiding' }];
+  const page = await mobile(t, { state, meta });
+  for (const [x, c, label] of [[159, roamer, 'Одичал'], [195, prisoner, 'Ранен'], [231, fighter, 'Налётчик']]) {
+    await page.touchscreen.tap(x, 386);
+    assert.ok((await page.locator('#sheet-title').innerText()).includes(c.name));
+    assert.ok((await page.locator('#sheet-body').innerText()).includes(label));
+    if (c === fighter) assert.equal(await page.locator('.stat > b').first().textContent(), '50%');
+    await tap(page, 'Закрыть');
+  }
+});
+
+test('a moving outsider can be inspected at the drawn position until hidden by fog of war', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers', colonyCount: 2 });
+  const g = state.valley.groups[0], resident = g.members[0], pos = C.home + 8;
+  g.autoColony = false;
+  state.animals = [];
+  state.visionEnabled = false;
+  for (let x = 7; x <= 14; x++) state.tiles[C.home + x] = { type: 'grass', variant: 0 };
+  for (const c of state.colonists) {
+    c.pos = c.from = C.home - c.id * C.W - 2;
+    state.tiles[c.pos] = { type: 'grass', variant: 0 };
+    c.drafted = true;
+  }
+  resident.pos = resident.from = pos;
+  assert.ok(C.orderMove(g, resident.id, pos + 6));
+  const page = await mobile(t, { state, meta }, true);
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.reload();
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      render(...args);
+      const [canvas, s, view, , blend, selected] = args;
+      const engine = Colony.forMap(s.mapVersion), c = s.valley.groups[0].members[0];
+      const b = canvas.getBoundingClientRect(), [x, y] = engine.settlerPoint(s, c, blend);
+      window.outsider = { selected, pos: c.pos, painted: Math.round(y) * engine.W + Math.round(x),
+        point: [b.left + view.x + (x + .5) * ColonyArt.T * view.scale, b.top + view.y + (y + .5) * ColonyArt.T * view.scale] };
+    };
+  });
+  await page.locator('#play').click();
+  await page.clock.runFor(C.tickDuration(state) + 100);
+  const frame = await page.evaluate(() => window.outsider);
+  assert.notEqual(frame.pos, frame.painted);
+  await page.mouse.click(...frame.point);
+  await page.clock.runFor(90);
+  assert.equal(await page.locator('#sheet').getAttribute('data-panel'), 'visitor');
+  assert.equal(await page.evaluate(() => window.outsider.selected), resident.id);
+  await page.keyboard.press('F10');
+  assert.equal(await page.locator('#sheet').isVisible(), false);
+  await page.clock.runFor(90);
+  assert.equal(await page.evaluate(() => window.outsider.selected), null);
+});
+
+test('a fourth bed can be planned by touch across storage on a wooden floor', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const anchor = C.home - 2 * C.W + 1;
+  for (let i = 0; i <= 3; i++) {
+    state.tiles[anchor - i] = { type: i ? 'bed' : 'grass', floor: true, floorKind: 'floor' };
+    state.tiles[anchor - i + C.W] = { type: i ? 'furniturePart' : 'grass', floor: true, floorKind: 'floor',
+      ...(i ? { partOf: anchor - i } : {}) };
+  }
+  assert.equal(C.queuePlacement(state, [anchor + C.W], 'stockpile'), 1);
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Мебель');
+  await tap(page, /^Кровать$/);
+  const touch = await page.context().newCDPSession(page);
+  const press = x => touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: 350 }] });
+  const lift = () => touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await press(195);
+  assert.match(await page.locator('#draft-total').textContent(), /Часть контура занята/);
+  await lift();
+  await press(231);
+  assert.match(await page.locator('#draft-total').textContent(), /склад −1 кл/);
+  await lift();
+  const { state: saved } = await snapshot(page);
+  assert.equal(saved.tiles[anchor].order, 'bed');
+  assert.equal(saved.tiles[anchor + C.W].partOf, anchor);
+  assert.ok(saved.tiles[anchor].floor && saved.tiles[anchor + C.W].floor);
+  assert.equal(saved.tiles[anchor + C.W].stockpile, undefined);
+  assert.equal(C.zoneAt(saved, anchor + C.W), null);
+});
+
+test('a furniture move previews the lost stockpile cells and releases the whole destination on confirmation', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const source = C.home - C.W - 2, dest = C.home - C.W + 1;
+  state.tiles[source] = { type: 'table' };
+  state.tiles[source + C.W] = { type: 'furniturePart', partOf: source };
+  const cells = [dest, dest + C.W, dest + 1];
+  for (const pos of cells) state.tiles[pos] = { type: 'grass', variant: 0, floor: true };
+  assert.equal(C.queuePlacement(state, cells, 'stockpile'), 3);
+  const page = await mobile(t, { state, meta }, true);
+  await page.mouse.click(444, 337);
+  await page.keyboard.press('KeyM');
+  await page.mouse.move(603, 337);
+  assert.match(await page.locator('#draft-total').textContent(), /склад −2 кл/);
+  await page.mouse.click(603, 337);
+  assert.equal(await page.locator('#draft-total').isVisible(), false);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[dest].reinstallFrom, source);
+  assert.deepEqual(C.stockpileCells(saved, dest + 1), [dest + 1]);
 });
 
 test('a moving settler can be selected at the position drawn between ticks', async t => {
@@ -1508,8 +1713,8 @@ test('the first camp tools let a touch player enclose a room, sow fields and des
   assert.equal(state.scenario, 'pioneers');
   assert.equal(state.tiles.filter(tile => tile.order === 'wall').length, 13);
   assert.equal(state.tiles[C.home - C.W].order, 'door');
-  assert.equal(state.tiles.filter(tile => tile.type === 'sleepSpot').length, 3);
-  assert.equal(state.tiles.filter(tile => tile.order === 'field').length, 4);
+  assert.equal(state.tiles.filter(tile => tile.type === 'sleepSpot' || C.blueprint(tile) === 'sleepSpot').length, 3);
+  assert.equal(state.tiles.filter(tile => C.blueprint(tile) === 'field').length, 4);
   assert.equal(state.tiles.filter(tile => tile.stockpile).length, 3);
   assert.equal(state.tiles[C.home].type, 'grass');
   assert.deepEqual(state.stacks.map(stack => stack.key), ['wood', 'food', 'meds']);
@@ -1629,6 +1834,69 @@ test('the stockpile overlay toggles by touch and keyboard independently of roofs
   await page.waitForFunction(hidden => window.stockpileSample === hidden, hidden);
   assert.equal(await page.locator('#show-stockpiles').getAttribute('aria-pressed'), 'false');
   assert.equal((await snapshot(page)).state.tiles[pos].stockpile, true);
+});
+
+test('dragging the stockpile tool from an existing cell extends that stockpile in either direction', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const root = C.home - C.W, adjacent = root + 2;
+  for (let x = -2; x <= 2; x++) state.tiles[root + x] = { type: 'grass', variant: 0, floor: true, floorKind: 'floor' };
+  assert.ok(C.setOrder(state, root, 'stockpile'));
+  assert.ok(C.setStockpileRules(state, root, 'materials', true));
+  assert.ok(C.renameStockpile(state, root, 'Бревна'));
+  assert.ok(C.setOrder(state, adjacent, 'stockpile'));
+  state.pause = true;
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await page.locator('#build-categories').getByRole('button', { name: 'Зоны', exact: true }).tap();
+  await tap(page, /^Складская зона$/);
+  const touch = await page.context().newCDPSession(page);
+  for (const x of [159, 268]) {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 386 }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: 386 }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  await page.touchscreen.tap(123, 386);
+  await tap(page, 'Готово');
+  const saved = (await snapshot(page)).state;
+  for (const pos of [root - 1, root + 1]) {
+    assert.equal(saved.tiles[pos].stockpileId, state.tiles[root].stockpileId);
+    assert.equal(saved.tiles[pos].stockpileFilter, 'materials');
+    assert.equal(saved.tiles[pos].stockpilePriority, true);
+  }
+  assert.equal(saved.tiles[adjacent].stockpileId, state.tiles[adjacent].stockpileId);
+  assert.ok(saved.tiles[root - 2].stockpile);
+  assert.notEqual(saved.tiles[root - 2].stockpileId, state.tiles[root].stockpileId);
+  await page.reload();
+  await page.touchscreen.tap(159, 386);
+  await page.getByRole('heading', { name: 'Бревна' }).waitFor();
+  const expand = page.getByRole('button', { name: 'Расширить зону' });
+  assert.ok(await expand.evaluate(button => {
+    const bounds = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  }));
+});
+
+test('the stockpile context menu expands into a gap on a wooden floor without replacing another stockpile', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const root = C.home - C.W;
+  for (const pos of [root, root + 1, root + 2]) state.tiles[pos] = { type: 'grass', variant: 0, floor: true, floorKind: 'floor' };
+  state.tiles[root - 1] = { type: 'bed', floor: true };
+  state.tiles[root - 1 + C.W] = { type: 'furniturePart', partOf: root - 1, floor: true };
+  assert.ok(C.setOrder(state, root, 'stockpile'));
+  assert.ok(C.setOrder(state, root + 2, 'stockpile'));
+  state.pause = true;
+  const page = await mobile(t, { state, meta }, true);
+  await page.mouse.click(550, 337, { button: 'right' });
+  await page.getByRole('menuitem', { name: 'Расширить склад' }).click();
+  await page.mouse.move(497, 337);
+  assert.equal(await page.locator('#draft-total').textContent(), 'Клетка занята · Кровать');
+  await page.mouse.click(656, 337);
+  await page.locator('#map-tip').getByText('Эта клетка относится к другому складу').waitFor();
+  await page.mouse.click(603, 337);
+  await page.getByText('Склад расширен · +1 клетка').waitFor();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[root + 1].stockpileId, state.tiles[root].stockpileId);
+  assert.equal(saved.tiles[root + 2].stockpileId, state.tiles[root + 2].stockpileId);
 });
 
 test('touch expansion, trimming and deletion edit only the selected stockpile', async t => {
@@ -1762,7 +2030,7 @@ test('after the final death the player can review causes, inspect the frozen map
   assert.equal(saved.result.ending, 'lost');
 });
 
-test('menu restart confirms a new random map and keeps unlocks and settings', async t => {
+test('menu restart configures bot and open slots and keeps unlocks and settings', async t => {
   const meta = C.emptyMeta();
   meta.embers = 7;
   meta.unlocked.push('medic');
@@ -1774,9 +2042,14 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   await tap(page, 'Меню');
   await tap(page, /^Перезапустить забег/);
   await page.getByRole('heading', { name: 'Перезапустить забег?' }).waitFor();
+  const secondSlot = page.getByRole('combobox', { name: 'Место 2', exact: true });
+  assert.equal(await secondSlot.inputValue(), 'bot');
+  await secondSlot.selectOption('open');
   await tap(page, 'Отмена');
   assert.equal((await snapshot(page)).state.tick, state.tick);
   await tap(page, /^Перезапустить забег/);
+  assert.equal(await secondSlot.inputValue(), 'bot');
+  for (const seat of [2, 4, 6]) await page.getByRole('combobox', { name: 'Место ' + seat, exact: true }).selectOption('open');
   await tap(page, 'Начать заново');
   const saved = await snapshot(page);
   assert.equal(saved.state.tick, 0);
@@ -1785,6 +2058,9 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   assert.equal(saved.state.tiles.length, 62500);
   assert.equal(saved.state.profession, 'medic');
   assert.equal(saved.state.kit, 'builder');
+  assert.equal(saved.state.colonyCount, 3);
+  assert.deepEqual(saved.state.colonySlots, ['open', 'bot', 'open', 'bot', 'open']);
+  assert.deepEqual(saved.state.valley.groups.map(group => group.id), [1, 3]);
   assert.equal(saved.state.stock.wood, C.pioneerKits.builder.stock.wood);
   assert.deepEqual(saved.meta, meta);
   assert.deepEqual(saved.settings, settings);
@@ -1792,6 +2068,9 @@ test('menu restart confirms a new random map and keeps unlocks and settings', as
   await page.getByRole('button', { name: 'Запустить время' }).waitFor();
   assert.equal(await page.locator('#day').textContent(), 'День 1');
   assert.equal((await snapshot(page)).state.seed, saved.state.seed);
+  await tap(page, 'Меню');
+  await tap(page, /^Перезапустить забег/);
+  assert.equal(await secondSlot.inputValue(), 'open');
 });
 
 test('desktop Build Copy preserves shape, lets the player rotate, and queues copies without charging early', async t => {
@@ -2320,6 +2599,24 @@ test('a phone player assigns a station warehouse, saves a promise and archives t
   assert.equal((await snapshot(page)).meta.history[0].ending, 'station');
 });
 
+test('new expedition keeps the chosen colony count and reveals actual neighboring camps', async t => {
+  const page = await mobile(t);
+  await tap(page, 'Меню');
+  await tap(page, /^Настроить первый забег/);
+  for (const seat of [4, 5, 6]) await page.getByRole('combobox', { name: 'Место ' + seat, exact: true }).selectOption('open');
+  await tap(page, 'Разжечь огонь');
+  let { state } = await snapshot(page);
+  assert.equal(state.colonyCount, 3);
+  assert.equal(state.valley.groups.length, 2);
+  assert.ok(state.valley.groups.every(g => g.members.length === 3));
+  await page.reload();
+  await page.keyboard.press('F10');
+  await page.keyboard.press('KeyL');
+  await page.getByText(state.valley.groups[0].name, { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /^На карте/ }).count(), 2);
+  assert.equal(await page.getByRole('button', { name: /^Отправить в набег/ }).count(), 2);
+});
+
 test('faction offers show the named courier and wait for an actual delivery', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
   const valley = C.prepareFactions(state), group = valley.groups[0];
@@ -2785,8 +3082,34 @@ test('an older browser tab pauses instead of overwriting a newer save', async t 
   assert.equal(await older.locator('dialog[open]').count(), 0);
 });
 
+test('a tap on a scorched floor places a wall, but an occupied tile explains the obstruction', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const pos = C.home - 4 * C.W;
+  for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) {
+    state.tiles[pos + y * C.W + x] = { type: Math.max(Math.abs(x), Math.abs(y)) === 2 ? 'wall' : 'grass', floor: true };
+  }
+  state.tiles[pos].scorchedUntil = state.tick + C.DAY;
+  state.tiles[pos - C.W].type = 'door';
+  state.tiles[pos + C.W].type = 'bench';
+  discover(state, pos);
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, /^Деревянная стена/);
+  await page.touchscreen.tap(195, 313);
+  assert.match(await page.locator('#map-tip').textContent(), /Клетка занята · Лавка/);
+  await page.touchscreen.tap(195, 277);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[pos].order, 'wall');
+  assert.ok(saved.tiles[pos].floor);
+  assert.equal(saved.tiles[pos + C.W].order, undefined);
+  assert.doesNotMatch(await page.locator('#map-tip').textContent(), /Клетка занята/);
+});
+
 test('a wall stroke queues a row of sections and keeps the tool open for another stroke', async t => {
-  const page = await mobile(t);
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const root = C.home - C.W;
+  assert.equal(C.queuePlacement(state, [root, root + 2, root + 3], 'stockpile'), 3);
+  const page = await mobile(t, { state, meta });
   await tap(page, 'Стройка');
   await tap(page, /^Деревянная стена/);
   const map = await page.locator('#world').boundingBox();
@@ -2795,8 +3118,11 @@ test('a wall stroke queues a row of sections and keeps the tool open for another
   const dispatch = (type, touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
   await dispatch('touchStart', [{ x, y }]);
   await dispatch('touchMove', [{ x: x + 72, y }]);
+  assert.match(await page.locator('#draft-total').textContent(), /склад −2 кл/);
   await dispatch('touchEnd', []);
-  assert.equal((await snapshot(page)).state.tiles.filter(tile => tile.order === 'wall').length, 3);
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles.filter(tile => tile.order === 'wall').length, 3);
+  assert.deepEqual(C.stockpileCells(saved, root + 3), [root + 3]);
   await tap(page, 'Готово');
   assert.equal(await page.locator('#map-tip').isVisible(), false);
 });
@@ -2805,13 +3131,13 @@ test('construction categories show separate room parts and hide ready-made build
   const page = await mobile(t);
   await tap(page, 'Стройка');
   const tools = page.locator('#build-tools');
-  assert.equal((await tools.getByRole('button').all()).length, 14);
+  assert.equal((await tools.getByRole('button').all()).length, 15);
   const names = [];
   for (const group of ['Конструкции', 'Мебель', 'Хозяйство', 'Зоны', 'Приказы']) {
     await page.locator('#build-categories').getByRole('button', { name: group, exact: true }).tap();
     names.push(...await tools.getByRole('button').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label'))));
   }
-  for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Кровать', 'Спальное место', 'Складская полка', 'Обеденный стол', 'Лавка',
+  for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Платформа на воде', 'Кровать', 'Спальное место', 'Складская полка', 'Обеденный стол', 'Лавка',
     'Больничная кровать', 'Плита для готовки', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
     'Метка загона', 'Плетёный заслон', 'Крыша', 'Снять пол', 'Снять крышу']) assert.ok(names.includes(name), name);
   assert.equal(names.some(name => /Хижина|Амбар|Лазарет|4×4/.test(name)), false);
@@ -2839,7 +3165,7 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   goat.pos = goat.from = goat.origin = C.home + C.W;
   state.animals = [goat];
   state.stock.wood = 40;
-  state.speed = 3;
+  state.speed = 6;
   const page = await mobile(t, { state, meta });
   const client = await page.context().newCDPSession(page);
   const livestock = async () => {
@@ -2888,7 +3214,10 @@ test('touch builds a fenced pen and an animal handler leads a goat through the g
   await livestock();
   await tap(page, /^Домашняя коза/);
   await tap(page, 'Открыть загон');
-  await page.getByText('1 / 1 животных · 6 кл.', { exact: true }).waitFor();
+  // The footprint encloses six tiles. The berry bush inside the fence survives the build.
+  assert.equal(C.penInfo(saved, marker).region.size, 6);
+  assert.equal(saved.tiles[C.home - 3 * C.W + 2].variant, 5);
+  await page.getByText('1 / 1 животных · 5 кл.', { exact: true }).waitFor();
 });
 
 test('a map double click selects matching visible buildings and the roof toggle controls the roof layer', async t => {
@@ -3010,7 +3339,7 @@ test('the dock plans a perimeter, prioritizes a blueprint and cancels the whole 
   };
   await drag(true);
   let saved = (await snapshot(page)).state;
-  assert.equal(saved.tiles.filter(tile => tile.order === 'wall').length, 8);
+  assert.equal(saved.tiles.filter(tile => C.blueprint(tile) === 'wall').length, 8);
   assert.equal(saved.stock.wood, 11);
   assert.equal(saved.tiles[C.home - 2 * C.W + 1].order, undefined);
   await tap(page, 'Готово');
@@ -3026,7 +3355,7 @@ test('the dock plans a perimeter, prioritizes a blueprint and cancels the whole 
   await tap(page, 'Центрировать карту');
   await drag(false);
   saved = (await snapshot(page)).state;
-  assert.equal(saved.tiles.filter(tile => tile.order === 'wall' || tile.urgent).length, 0);
+  assert.equal(saved.tiles.filter(tile => C.blueprint(tile) === 'wall' || tile.urgent).length, 0);
 });
 
 test('ordinary river water can be marked for fishing from its cell and the order palette', async t => {
@@ -3093,6 +3422,55 @@ test('the material inventory opens the wildlife directory and marks a hunt, an o
   assert.equal((await snapshot(page)).state.tiles[rock].order, 'mineRock');
 });
 
+test('a tree or a bush already marked for harvest offers construction in the tile menu', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const tree = C.home - C.W, bush = tree + 1;
+  state.tiles[tree] = { type: 'tree', variant: 0 };
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  assert.ok(C.setOrder(state, tree, 'wood'));
+  assert.ok(C.setOrder(state, bush, 'forage'));
+  const page = await mobile(t, { state, meta });
+  for (const [pos, x, order] of [[tree, 195, 'wood'], [bush, 231, 'clearPlants']]) {
+    await page.touchscreen.tap(x, 386);
+    await tap(page, 'Выбрать постройку');
+    await tap(page, /^Деревянная стена/);
+    const tile = (await snapshot(page)).state.tiles[pos];
+    assert.equal(tile.order, order);
+    assert.equal(C.blueprint(tile), 'wall');
+  }
+});
+
+test('dragging a wall across trees and berry bushes previews and saves the clearance', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const tree = C.home - C.W, bush = tree + 1;
+  state.tiles[tree] = { type: 'tree', variant: 0 };
+  state.tiles[bush] = { type: 'grass', variant: 5 };
+  assert.ok(C.setOrder(state, bush, 'forage'));
+  const page = await mobile(t, { state, meta });
+  await tap(page, 'Стройка');
+  await tap(page, 'Деревянная стена');
+  const client = await page.context().newCDPSession(page);
+  const dispatch = (type, touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await dispatch('touchStart', [{ x: 195, y: 386 }]);
+  await dispatch('touchMove', [{ x: 231, y: 386 }]);
+  assert.match(await page.locator('#draft-total').textContent(), /2 клетки.*под срез 2/);
+  await dispatch('touchEnd', []);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[tree].order, 'wood');
+  assert.equal(saved.tiles[bush].order, 'clearPlants');
+  assert.ok([tree, bush].every(pos => C.blueprint(saved.tiles[pos]) === 'wall'));
+  await page.touchscreen.tap(231, 386);
+  await page.getByText('В очереди · Деревянная стена', { exact: true }).waitFor();
+  await page.getByText('Перед стройкой поселенцы расчистят клетку от растений.', { exact: true }).waitFor();
+  await tap(page, 'Снять задание');
+  const cancelled = (await snapshot(page)).state;
+  assert.equal(C.berryBush(cancelled.tiles[bush]), true);
+  assert.equal(C.blueprint(cancelled.tiles[bush]), null);
+  assert.equal(C.blueprint(cancelled.tiles[tree]), 'wall');
+});
+
 test('a phone player can clear a berry bush through Orders and cut wild herbs from their cell', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const bush = C.home - C.W, herbs = bush + 1;
@@ -3101,14 +3479,24 @@ test('a phone player can clear a berry bush through Orders and cut wild herbs fr
   const page = await mobile(t, { state, meta });
   await tap(page, 'Стройка');
   await tap(page, 'Приказы');
-  await tap(page, 'Срезать растения');
+  await tap(page, 'Расчистить с корнем');
   await page.touchscreen.tap(195, 386);
   assert.equal((await snapshot(page)).state.tiles[bush].order, 'clearPlants');
   await page.keyboard.press('Escape');
   await page.touchscreen.tap(231, 386);
   await page.getByRole('heading', { name: 'Дикие травы' }).waitFor();
-  await tap(page, 'Срезать растение');
+  await tap(page, 'Расчистить с корнем');
   assert.equal((await snapshot(page)).state.tiles[herbs].order, 'clearPlants');
+});
+
+test('a phone player can order a water platform directly from the bank', async t => {
+  const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
+  const pos = C.home - C.W;
+  state.tiles[pos] = { type: 'water', variant: 0 };
+  const page = await mobile(t, { state, meta });
+  await page.touchscreen.tap(195, 386);
+  await tap(page, /^Построить платформу/);
+  assert.equal((await snapshot(page)).state.tiles[pos].order, 'platform');
 });
 
 test('Chop Wood in Orders marks trees by touch drag and has a keyboard shortcut', async t => {

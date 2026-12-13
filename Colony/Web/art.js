@@ -35,6 +35,7 @@
   const paths = ['#a78660', '#bb9c70', '#917351'];
   const water = ['#45696b', '#537b77', '#35565e'];
   const wet = type => type === 'water' || type === 'pond' || type === 'fishing' || type === 'bridge' || type === 'wreck';
+  const waterSurface = tile => wet(tile?.type) || !!tile?.platformWater || tile?.type === 'platform';
   const track = type => type === 'path' || type === 'bridge' || type === 'wreck';
   const biomes = {
     meadow: ['#78885e', '#88966a', '#6e7c56'],
@@ -696,8 +697,7 @@
   function banks(g, x, y, col, row, tiles, variation, snow, ink) {
     for (let i = 0; i < edges.length; i++) {
       const [dx, dy, angle, dc, dr] = edges[i];
-      const type = neighbor(tiles, col + dc, row + dr)?.type;
-      if (wet(type)) continue;
+      if (waterSurface(neighbor(tiles, col + dc, row + dr))) continue;
       const { edge, fill } = shoreProfiles[Math.floor(noise(variation + i * 123) * shoreProfiles.length)];
       g.save();
       g.translate(x + dx, y + dy);
@@ -829,6 +829,20 @@
       inkShape(g, bridgeHighlights, null, '#e1b781a4');
     } else {
       inkMaterial(g, wreckDeck, '#927556');
+    }
+    g.restore();
+  }
+  const platformTop = new Path2D('M.5 1L23.5 .5V20.5L.5 21Z');
+  const platformRim = new Path2D('M.5 20.5L23.5 20V23L.5 23.5Z');
+  const platformGrain = new Path2D('M1 6L23 5.5M1 11L23 10.5M1 16L23 15.5M7 3H14M12 8.5H18M5 13.5H10M8 18.5H16');
+  function drawPlatform(g, x, y, snow) {
+    g.save();
+    g.translate(x, y);
+    inkShape(g, platformRim, '#655044', '#3d3936');
+    inkMaterial(g, platformTop, snow ? '#c4b598' : '#c79b6b');
+    inkShape(g, platformGrain, null, '#87664f');
+    for (const [px, py] of [[2.6, 3.2], [21, 2.8], [2.6, 18.6], [21, 18.2]]) {
+      inkOval(g, '#5d4c41', px, py, .8, .65);
     }
     g.restore();
   }
@@ -1624,6 +1638,9 @@
       outline(2, 2, 19, 19);
     } else if (type === 'bed') {
       outline(6, 3, 11, 17); outline(8, 5, 7, 4);
+    } else if (type === 'platform') {
+      drawPlatform(g, x, y, false);
+      outline(1, 1, 21, 21);
     } else if (Colony.floors.includes(type)) {
       outline(4, 4, 15, 15);
       g.fillRect(x + 5, y + 9, 14, 1); g.fillRect(x + 5, y + 14, 14, 1);
@@ -1743,7 +1760,7 @@
     if (overview.width !== W || overview.height !== H) { overview.width = W; overview.height = H; }
     const image = overviewContext.createImageData(W, H), palette = ink ? inkPalettes : classic() ? classicPalettes : valleyPalettes;
     const symbols = { tree: ink ? '#405042' : '#43593c', ironVein: '#7d8c9a', copperVein: '#ac7757', rock: '#8a8980',
-      boulder: '#76786f', path: '#ab885d', bridge: '#c5a77a', wreck: '#765642', field: '#947647' };
+      boulder: '#76786f', path: '#ab885d', bridge: '#c5a77a', platform: '#cb9d68', wreck: '#765642', field: '#947647' };
     const frost = snow ? palette.frost[1] : null;
     const colors = new Map();
     for (let pos = 0; pos < s.tiles.length; pos++) {
@@ -1776,7 +1793,7 @@
   }
   function terrainKey(tile, s, pos) {
     const status = C.crops.includes(tile.type) ? C.cropStage(s, tile) : s.tick >= tile.ready ? '+' : '';
-    return tile.type + (tile.biome ?? '') + tile.variant + (tile.floor ? tile.floorKind ?? '=' : '') + (tile.order || '') +
+    return tile.type + (tile.platformWater ?? '') + (tile.biome ?? '') + tile.variant + (tile.floor ? tile.floorKind ?? '=' : '') + (tile.order || '') +
       (tile.afterCut || '') + (tile.urgent ? '!' : '') + (tile.delivered !== undefined ? '*' : '') +
       (tile.rotation ?? '-') + (tile.orderRotation ?? '-') + (tile.kitchenLink ?? '-') + (tile.partOf ?? '-') + (tile.buried ?? '-') +
       status + (s.layerQueue?.[pos]?.map(plan => plan.order).join(',') ?? '') +
@@ -1928,7 +1945,7 @@
   function foliageMoves(s, pos, indoors) {
     const tile = s.tiles[pos];
     if (tile.floor || tile.stockpile || tile.order && tile.order !== 'wood' && tile.order !== 'forage') return false;
-    if (tile.order && C.blueprint(tile)) return false;
+    if (tile.order && (C.blueprint(tile) || tile.partOf !== undefined)) return false;
     return tile.type === 'tree' ? !treeBehindStructure(s, pos) : !indoors[pos] && C.berryBush(tile);
   }
   function drawOrder(g, x, y, order) {
@@ -1952,21 +1969,22 @@
       const col = index % W, row = Math.floor(index / W);
       const x = col * T, y = row * T;
       const variation = index * 199 + s.seed;
-      const shade = groundShade(col, row, s.seed), isWater = wet(tile.type);
+      const shade = groundShade(col, row, s.seed), isWater = waterSurface(tile);
       if (isWater) {
         rect(ctx, waterRamps[shade], x, y, T, T);
         drawWaterTexture(ctx, x, y);
       }
       terrainMarks(ctx, x, y, variation, isWater, snow);
       if (indoors[index]) rect(ctx, ink ? '#a38a69' : '#887252', x, y, T, T);
+      if (tile.platformWater || tile.type === 'platform') drawPlatform(ctx, x, y, snow && !indoors[index]);
       if (wallType(tile.type)) floorUnderWall(ctx, x, y, col, row, s.tiles, indoors, ink);
       else if (tile.floor) paintFloor(ctx, x, y, index, tile.floorKind);
-      else if (isWater) {
+      else if (isWater && !tile.platformWater && tile.type !== 'platform') {
         banks(ctx, x, y, col, row, s.tiles, variation, snow, ink);
         if (tile.type === 'bridge' || tile.type === 'wreck') drawBridge(ctx, x, y, tile.type);
       } else if (tile.type === 'path') {
         drawTrack(ctx, x, y, col, row, s.tiles, variation, shade, ink);
-      } else if (!indoors[index]) {
+      } else if (!isWater && !indoors[index]) {
         if (C.berryBush(tile)) {
           if (!movingTiles?.has(index) && !(animateFoliage && foliageMoves(s, index, indoors))) {
             berries(ctx, x, y, variation, C.berriesReady(s, tile), ink, snow);
@@ -2048,7 +2066,9 @@
           drawCargo(ctx, s, { key: C.material(blueprint), amount: tile.delivered }, x + 17, y + 15, false, ink);
         }
         if (tile.urgent) { rect(ctx, '#f8bd73', x + 20, y + 2, 2, 5); rect(ctx, '#f8bd73', x + 20, y + 8, 2, 2); }
-      } else if (!animateFoliage || movingTiles?.has(index) || !foliageMoves(s, index, indoors)) drawOrder(ctx, x, y, tile.order);
+      } else if (tile.partOf === undefined && (!animateFoliage || movingTiles?.has(index) || !foliageMoves(s, index, indoors))) {
+        drawOrder(ctx, x, y, tile.order);
+      }
     }
   }
   const heads = [
@@ -3845,7 +3865,8 @@
     const animateFoliage = ambientMotion && !lowDetail;
     const covered = showRoofs && !lowDetail ? C.indoorTiles(s) : null;
     const activeWork = new Map(), movingTiles = reduced ? null : new Map();
-    if (!lowDetail) for (const activity of C.workActivity(s)) {
+    const seats = C.colonies(s);
+    if (!lowDetail) for (const activity of seats.flatMap(C.workActivity)) {
       const motion = workAnimation(activity);
       if (!motion) continue;
       const work = { ...activity, motion };
@@ -3930,7 +3951,8 @@
     }
     beam(g, s, ambientTime, reduced);
     const zone = zoneEdit ?? (target !== null ? C.zoneAt(s, target) : null);
-    const showAllStockpiles = showStockpiles || placing === 'stockpile' || placing === 'removeStockpile';
+    const showAllStockpiles = showStockpiles || placing === 'stockpile' || placing === 'removeStockpile' ||
+      (placing === 'expandZone' && zoneEdit?.type === 'stockpile');
     if (showAllStockpiles || zone?.type === 'stockpile')
       drawStockpiles(g, s, left, right, firstRow, lastRow, showAllStockpiles ? null : zone);
     if (!lowDetail && (zone || penPreview?.size))
@@ -4015,6 +4037,20 @@
         const drift = Math.floor(ambientTime / 140) % 7;
         for (const dx of [0, 5]) rect(g, '#c5e0c773', x + dx, y - drift - dx % 2, 2, 1);
       }
+      if ((tile.order === 'wood' || tile.order === 'clearPlants') && (tile.afterCut || tile.partOf !== undefined)) {
+        // Keep both the blueprint and the cut visible, even under a multi-cell preview.
+        g.save();
+        g.translate(col * T + 6, row * T + 18);
+        inkOval(g, '#26342f', 0, 0, 6, 6);
+        g.scale(.48, .48);
+        g.translate(-12, -12);
+        g.fillStyle = g.strokeStyle = '#ffdb91';
+        g.lineWidth = 2;
+        g.lineJoin = 'round';
+        g.fill(clearanceAxe);
+        g.stroke(clearanceAxe);
+        g.restore();
+      }
       if (!tile.buildWork) continue;
       const x = pos % W * T + 3, y = Math.floor(pos / W) * T + 19;
       const duration = Colony.project(tile.order).time;
@@ -4030,7 +4066,8 @@
       rect(g, '#311f1f', x, y, 18, 3);
       rect(g, '#f2a17e', x + 1, y + 1, 16 * breach.progress / breach.required, 1);
     }
-    const animals = Colony.activeAnimals(s), crew = Colony.campCrew(s);
+    const animals = [...new Set(seats.flatMap(C.activeAnimals))], crew = C.campCrew(s);
+    const outsiders = new Map();
     if (!defense && !placing && selected != null && !(group?.size > 1)) {
       const person = crew.find(c => c.id === selected && !c.casualty);
       drawSettlerRoute(g, s, person, blend, view.scale, '#f4d288');
@@ -4044,7 +4081,7 @@
     }
     const handlers = new Map(crew.filter(person => person.task?.job === 'lead' && person.task.leading)
       .map(person => [person.task.animal, person]));
-    for (const pile of [...s.piles, ...s.stacks]) {
+    for (const pile of seats.flatMap(seat => [...seat.piles, ...seat.stacks])) {
       if (covered?.[pile.pos] || !canSee(pile.pos)) continue;
       const harvest = movingTiles?.get(pile.pos);
       if (pile.key === 'wood' && harvest?.type === 'tree' && s.tiles[pile.pos].type === 'stump' &&
@@ -4057,57 +4094,40 @@
       }
     }
     const actors = [];
-    const raiding = new Set(animals.map(animal => animal.settler).filter(Number.isInteger));
     for (const faction of s.valley?.groups ?? []) {
       if (faction.disbanded) continue;
       const col = faction.pos % W, row = Math.floor(faction.pos / W);
       if (C.exploredCell(s, faction.pos) && visibleTile(faction.pos)) {
         const x = col * T + 12, y = row * T + 15;
-        if (!lowDetail) {
-          const campCells = [[0, 0], [1, 0], [0, -1], [1, -1], [-1, 0], [-1, -1]];
-          for (const [i, [dx, dy]] of campCells.entries()) {
-            if (i < faction.shelters || i >= faction.shelters + faction.plots) continue;
-            const tile = neighbor(s.tiles, col + dx, row + dy);
-            if (tile?.type !== 'grass' || tile.order || tile.floor || tile.stockpile) continue;
-            sprite(g, (col + dx) * T, (row + dy) * T, faction.pos + i, { type: 'plot' }, s.weather === 'cold', ink);
-          }
-        }
-        poly(g, inkEdge, x + 7, y - 10, [[-3,0],[0,-4],[4,0],[0,4]]);
-        poly(g, faction.color, x + 7, y - 10, [[-2,0],[0,-2.5],[2.5,0],[0,2.5]]);
+        poly(g, inkEdge, x, y, [[-7,1],[-7,-18],[8,-15],[3,-11],[8,-7],[-5,-9],[-5,1]]);
+        poly(g, faction.color, x, y, [[-5,-16],[5,-14],[1,-11],[5,-9],[-5,-11]]);
+        inkOval(g, '#fff3c9', x - 2, y - 13, 1.4, 1.4);
       }
-      if (lowDetail) continue;
-      for (const person of faction.members) {
-        if (!visibleTile(person.pos) || !canSee(person.pos) || raiding.has(person.id)) continue;
-        const [px, py] = C.settlerPoint(s, person, blend);
-        const x = px * T + 12, y = py * T + 15;
-        const facing = C.settlerFacing(person);
-        const step = reduced || person.from === person.pos ? 0 : blend * 2 * Math.PI;
+    }
+    for (const { person, color, raider, courier, prisoner, pos } of C.visibleVisitors(s)) {
+      if (raider) continue; // Already drawn by the raid actor at its current position.
+      if (prisoner) {
+        if (!visibleTile(pos) || covered?.[pos]) continue;
+        const x = pos % W * T + 12, y = Math.floor(pos / W) * T + 15;
         actors.push({ y, draw() {
-          drawSettler(g, person, x, y, step, facing, false, false, 0, false, layer);
-          inkOval(g, faction.color, x + facing * 3, y - 7, 1.5, 1.3, true);
+          if (person.id === selected) selectionEllipse(g, x, y + 3, 10, 5, '#f7c481');
+          g.save();
+          g.translate(x, y);
+          drawSettlerBody(g, person, false, layer);
+          g.restore();
+          drawMedicalBadge(g, x, y - 11, false);
         } });
-      }
-    }
-    for (const prisoner of s.valley?.prisoners ?? []) {
-      if (!['down', 'ordered'].includes(prisoner.status) || !canSee(prisoner.pos) || !visibleTile(prisoner.pos)) continue;
-      const x = prisoner.pos % W * T + 12, y = Math.floor(prisoner.pos / W) * T + 15;
-      actors.push({ y, draw() {
-        g.save();
-        g.translate(x, y);
-        drawSettlerBody(g, prisoner.person, false, layer);
-        g.restore();
-        drawMedicalBadge(g, x, y - 11, false);
-      } });
-    }
-    if (!lowDetail) for (const courier of C.stationTravelers(s)) {
-      if (!canSee(courier.pos) || !visibleTile(courier.pos)) continue;
-      const [col, row] = C.settlerPoint(s, courier, blend);
-      const x = col * T + 12, y = row * T + 15, face = C.settlerFacing(courier);
-      actors.push({ y, draw() {
-        drawSettler(g, courier, x, y, reduced || courier.from === courier.pos ? 0 : blend * Math.PI * 2,
-          face, false, false, 0, false, layer);
-        drawCargo(g, s, { key: 'boxedFurniture' }, x - face * 5, y - 5, false, ink);
-      } });
+      } else if (courier) {
+        if (lowDetail || !visibleTile(pos) || covered?.[pos]) continue;
+        const [col, row] = C.settlerPoint(s, person, blend);
+        const x = col * T + 12, y = row * T + 15, face = C.settlerFacing(person);
+        actors.push({ y, draw() {
+          if (person.id === selected) selectionEllipse(g, x, y + 3, 8, 4, '#f7c481');
+          drawSettler(g, person, x, y, reduced || person.from === pos ? 0 : blend * Math.PI * 2,
+            face, false, false, 0, false, layer);
+          drawCargo(g, s, { key: 'boxedFurniture' }, x - face * 5, y - 5, false, ink);
+        } });
+      } else outsiders.set(person, color);
     }
     for (const animal of animals) {
       if (covered?.[animal.pos] || !canSee(animal.pos) || lowDetail && !animal.threat) continue;
@@ -4116,7 +4136,7 @@
       const y = (Math.floor(animal.from / W) * (1 - blend) + Math.floor(animal.pos / W) * blend) * T + 15 + dy;
       if (x < left * T || x > right * T || y < firstRow * T || y > lastRow * T) continue;
       actors.push({ y, draw() {
-        if (animal.id === selectedAnimal || objectSelection?.animals?.has(animal.id)) selectionEllipse(g, x, y + 3, 12, 5, '#f7c481');
+        if (animal.id === selectedAnimal || animal.settler !== undefined && animal.settler === selected || objectSelection?.animals?.has(animal.id)) selectionEllipse(g, x, y + 3, 12, 5, '#f7c481');
         const targetMark = tactic?.role !== 'heal' && tacticalIds?.has(animal.id) ? tactic.role : null;
         const orderMark = animal.id === combatFocus ? 'damage' : animal.challengeUntil > s.tick ? 'tank' : null;
         if (lowDetail) {
@@ -4142,7 +4162,7 @@
     for (const event of effects) if (event.fallen) {
       actors.push({ y: Math.floor(event.pos / W) * T + 15, draw: () => drawFallenAnimal(g, event, timestamp, reduced, ink) });
     }
-    for (const c of crew) {
+    for (const c of [...crew, ...outsiders.keys()]) {
       const motion = C.settlerMotion(s, c, blend);
       const [col, row] = motion.point;
       if (covered?.[Math.round(row) * W + Math.round(col)] || !visibleTile(c.pos) && !visibleTile(c.from)) continue;
@@ -4156,8 +4176,9 @@
       const staffWindup = c.staffCast?.at !== undefined && crew.find(person => person.id === c.staffCast.recipient);
       const staffHit = c.gear === 'staff' && effects.findLast(event => event.staff && event.actor === c.id &&
         event.also[0] === c.pos && timestamp - event.start < 270);
-      const hostile = c.defense && animals.find(animal => C.activeHostile(animal) &&
-        (c.defense.target === undefined ? C.distance(c.pos, animal.pos) <= 1 : animal.id === c.defense.target));
+      const hostile = c.defense && animals.find(animal => c.defense.target === undefined ?
+        C.activeHostile(animal) && C.distance(c.pos, animal.pos) <= 1 :
+        animal.id === c.defense.target && C.attackableHostile(animal));
       const activeHunt = hunting && !c.task.path.length;
       const combatTarget = staffHit?.pos ?? staffWindup?.pos ?? hit?.pos ?? windup?.also[0] ?? hostile?.pos ?? (activeHunt ? c.task.pos : undefined);
       const facing = motion.moving ? motion.facing : C.settlerFacing(c, combatTarget ?? work?.pos);
@@ -4235,6 +4256,11 @@
         g.restore();
         if (tactic?.role === 'heal' && tacticalIds.has(c.id)) drawTacticalMark(g, x + 7, y + 3, 'heal', .9);
         if (c.sick) drawMedicalBadge(g, x + 6, y - 13, false);
+        if (outsiders.has(c)) {
+          poly(g, inkEdge, x, y - 22, [[-4,0],[0,-5],[4,0],[0,4]]);
+          poly(g, outsiders.get(c), x, y - 22, [[-2.5,0],[0,-3],[2.5,0],[0,2.5]]);
+          inkOval(g, '#fff0bf', x, y - 23, 1, 1);
+        }
       } });
     }
     actors.sort((a, b) => a.y - b.y);
@@ -4352,6 +4378,7 @@
     hive:'m9 3-5 5-2 4 2 5 5 4h6l5-4 2-5-2-4-5-5H9ZM4 8h16M2 12h20M4 17h16',
     lookout:'m3 20 8-15 4 8 2-4 4 11H3ZM9 10l2 1 2-1'
   };
+  const clearanceAxe = new Path2D(icons.axe);
   function icon(element, id) {
     element.style.setProperty('--icon', `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="' + icons[id] + '"/></svg>')}")`);
   }
