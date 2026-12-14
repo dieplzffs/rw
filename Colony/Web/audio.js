@@ -2,7 +2,8 @@
   'use strict';
   const Audio = window.AudioContext || window.webkitAudioContext;
   const themes = {
-    clear: [.11, .015], fog: [.15, .035], rain: [.15, .33], storm: [.24, .38], cold: [.28, .09]
+    clear: [.11, .015], fog: [.15, .035], rain: [.15, .33], storm: [.24, .38], cold: [.28, .09],
+    wind: [.42, .015], heat: [.055, .004]
   };
   const motifs = {
     dispatch: [[220, 0, .09, .18], [277.18, .09, .15, .16]],

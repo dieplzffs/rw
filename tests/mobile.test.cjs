@@ -109,7 +109,11 @@ test('the storm forecast locates a fire and lets the player prioritize firefight
   assert.equal((await snapshot(page)).state.fires[0].urgent, true);
   await page.locator('#play').evaluate(button => button.click());
   await page.clock.runFor(C.tickDuration(state) * 5);
-  assert.deepEqual((await snapshot(page)).state.fires, []);
+  const after = (await snapshot(page)).state;
+  // The storm also starts independent fires at the neighboring camps.
+  assert.ok(after.tick > state.tick);
+  assert.equal(C.fireAt(after, camp + 2), undefined);
+  assert.ok(after.fires.every(fire => C.distance(camp, fire.pos) > 6));
 });
 
 test('a phone player opens the field forecast and changes the next crop without replacing the current one', async t => {
@@ -138,6 +142,25 @@ test('a phone player opens the field forecast and changes the next crop without 
   const saved = (await snapshot(page)).state;
   assert.equal(C.fieldCrop(saved.tiles[field + 1]), 'roots');
   assert.equal(C.plantedCrop(saved.tiles[field]), 'greens');
+});
+
+test('phone frost advice changes only the next sowing across several fields', async t => {
+  const state = C.create(711), camp = C.campPosition(state);
+  state.tick = C.DAY * 8;
+  state.weather = 'clear';
+  state.pause = true;
+  for (const [i,crop] of ['greens','grain'].entries()) {
+    state.tiles[camp+2+i] = {type:'field',variant:0,fieldZoneId:i+1,fieldCrop:crop,plantedCrop:crop,ready:state.tick+5};
+  }
+  const page = await mobile(t,{state,meta:C.emptyMeta()});
+  await page.locator('#materials').tap();
+  await tap(page,/^Посевы/);
+  await page.getByText(/Мороз · день 10/).waitFor();
+  await tap(page,/Корнеплоды на всех полях/);
+  const saved = (await snapshot(page)).state;
+  assert.deepEqual([2,3].map(offset=>C.fieldCrop(saved.tiles[camp+offset])),['roots','roots']);
+  assert.deepEqual([2,3].map(offset=>C.plantedCrop(saved.tiles[camp+offset])),['greens','grain']);
+  assert.equal(await page.getByRole('button',{name:/Корнеплоды на всех полях/}).count(),0);
 });
 
 test('the phone defense plan sends civilians to a marked indoor shelter while a guard holds a post', async t => {
@@ -270,6 +293,9 @@ test('the phone kitchen inspector follows its cook from collecting ingredients t
   state.stacks = [{ pos: camp - 3, key: 'meat-boar', amount: 1 }];
   state.stock.food = 1;
   state.tiles[kitchen] = { type: 'kitchen', variant: 0 };
+  state.tiles[kitchen + C.W] = { type:'grass', floor:true, variant:0 };
+  // Keep the walk back and three cooking ticks within the real-time browser timeout.
+  assert.ok(C.setSpeed(state,3));
   state.incidents.next = state.threats.next = 10000;
   const page = await mobile(t, { state, meta });
   const sheet = page.locator('#sheet');
@@ -280,6 +306,10 @@ test('the phone kitchen inspector follows its cook from collecting ingredients t
   await sheet.getByText(/Несёт продукты/).waitFor();
   await sheet.getByText('Сырая еда: 0 · Готовые блюда: 1 / 3').waitFor();
   assert.equal(await sheet.evaluate(dialog => dialog.matches(':modal')), false);
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(304,458);
+  await sheet.getByText(/Пролитая еда · -3/).waitFor();
+  await sheet.getByRole('button',{name:/Срочно убрать здесь/}).waitFor();
 });
 
 test('either half of a sleeping spot opens the same saved assignment on a phone', async t => {
@@ -332,6 +362,7 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   };
   await page.touchscreen.tap(304, 422);
   await sheet.getByText('В очереди · Плита для готовки', { exact: true }).waitFor();
+  await sheet.getByText('Завезено 0 / 6 древесины', { exact:true }).waitFor();
   await page.locator('#play').evaluate(button => button.click());
   await waitForStatus(builder.name + ' · Идёт за материалами');
   await waitForStatus(builder.name + ' · Несёт материалы');
@@ -585,30 +616,37 @@ test('turning workshops end for end keeps the same camera-facing edge at every b
     const g = canvas.getContext('2d', { willReadFrequently: true });
     const read = () => g.getImageData(10, 10, 86, 86).data;
     const same = (a, b) => a.every((value, i) => value === b[i]);
-    function stages(type, turn) {
+    base.research = { completed: ['preservation'] };
+    function stages(type, turn, mode) {
       const state = structuredClone(base);
       const cells = C.buildingFootprint(center, type, turn);
       const anchor = center + col - Math.min(...cells.map(pos => pos % C.W)) +
         (row - Math.min(...cells.map(pos => Math.floor(pos / C.W)))) * C.W;
-      art.render(canvas, state, view, 0, 1, null, null, type, [anchor], [anchor], [], true, 'pixel', { rotation: turn });
+      art.render(canvas, state, view, 0, 1, null, null, type, [anchor], [anchor], [], true, mode, { rotation: turn });
       const preview = read();
       if (!C.setOrder(state, anchor, type, turn)) throw new Error('Cannot queue ' + type);
       art.invalidateTerrain();
-      art.render(canvas, state, view, 0, 1, null, null, null);
+      art.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true, mode);
       const plan = read();
       const built = C.buildingCells(state, anchor);
       state.tiles[anchor] = { ...base.tiles[anchor], type, rotation: turn };
       for (const pos of built.slice(1)) state.tiles[pos] = { ...base.tiles[pos], type: 'furniturePart', partOf: anchor };
       art.invalidateTerrain();
-      art.render(canvas, state, view, 0, 1, null, null, null);
+      art.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true, mode);
       return [preview, plan, read()];
     }
     const issues = [];
-    for (const type of ['table', 'researchBench', 'butcherTable', 'stonecutter', 'kitchen', 'smelter', 'gearBench']) {
-      const frames = [0, 1, 2, 3].map(turn => stages(type, turn));
-      for (const [i, stage] of ['preview', 'blueprint', 'built'].entries()) {
-        if (!same(frames[0][i], frames[2][i]) || !same(frames[1][i], frames[3][i])) issues.push([type, stage, 'opposite anchors']);
-        if (same(frames[0][i], frames[1][i])) issues.push([type, stage, 'same image on both axes']);
+    for (const mode of ['pixel','story']) {
+      const types = ['table','researchBench','butcherTable','stonecutter','kitchen','smelter','gearBench'];
+      if (mode === 'story') types.push('shelf','dryingRack');
+      for (const type of types) {
+        const frames = [0, 1, 2, 3].map(turn => stages(type, turn, mode));
+        for (const [i, stage] of ['preview', 'blueprint', 'built'].entries()) {
+          if (!same(frames[0][i], frames[2][i]) || !same(frames[1][i], frames[3][i])) {
+            issues.push([mode, type, stage, 'opposite anchors']);
+          }
+          if (same(frames[0][i], frames[1][i])) issues.push([mode, type, stage, 'same image on both axes']);
+        }
       }
     }
     return issues;
@@ -980,7 +1018,7 @@ test('phone defense planning assigns exact saved posts and can recall one guard 
   assert.equal(current.pause, false);
   assert.equal(current.colonists[0].task, null);
   assert.equal(current.colonists[1].task.job, 'guard');
-  assert.equal(current.colonists[2].drafted, true);
+  assert.equal(current.colonists[2].drafted, undefined);
   assert.equal(current.guardPlan.posts.length, 2);
   await tap(page, 'Отправить на пост');
   await sheet.getByText('На посту', { exact: true }).waitFor();
@@ -1129,15 +1167,161 @@ test('iPhone 13 viewport, touch construction, skill choice and reload', { timeou
   await tap(page, 'Скорость 3×');
   await tap(page, 'Запустить время');
   await page.getByRole('heading', { name: 'Новый уровень' }).waitFor({ timeout: gameWait(16000) });
-  assert.equal(await page.locator('#sheet-body .action').count(), 3);
+  const cards = page.locator('#sheet-body .perk-options button');
+  assert.equal(await cards.count(), 3);
   const offered = (await snapshot(page)).state.offers[0];
-  await page.locator('#sheet-body .action').first().tap();
+  await cards.first().tap();
   await page.reload();
   const saved = await snapshot(page);
   assert.ok(saved.state.colonists.find(c => c.id === offered.id).perks.includes(offered.cards[0]));
   assert.ok(saved.state.tiles.some(t => t.order === 'bed' || t.type === 'bed'));
   assert.ok(saved.state.tick > 0);
   assert.equal(await page.getByRole('button', { name: 'Запустить время' }).count(), 1);
+});
+
+test('a hundred residents leave the phone dock accessible and can be found by name', async t => {
+  const state = require('./population.cjs').district();
+  const page = await mobile(t, { state: Sim.packState(state), meta: C.emptyMeta() });
+  const last = state.colonists.at(-1);
+  const dock = await page.locator('.dock').boundingBox();
+  const play = await page.locator('#play').boundingBox();
+  assert.ok(dock.x >= 0 && dock.x + dock.width <= 390 && play.x + play.width <= 390);
+  assert.equal(await page.locator('.person').count(), 100);
+  await tap(page, /^Работы$/);
+  await page.getByRole('searchbox').fill(last.name);
+  await page.locator('.work-person').getByText(last.name, { exact:true }).tap();
+  assert.equal(await page.locator('.work-person[aria-pressed=true]').innerText(), last.name);
+  await page.locator('[data-work-type=research] [data-priority="1"]').tap();
+  assert.equal((await snapshot(page)).state.colonists.at(-1).work.research, 1);
+});
+
+test('phone primitive start persists and a locked smelter leads to the stone age', async t => {
+  const page = await mobile(t);
+  await tap(page, 'Меню');
+  await tap(page, /^Перезапустить забег/);
+  const option = page.getByRole('button', { name: /^Путь цивилизации/ });
+  assert.equal(await option.getAttribute('aria-pressed'), 'false');
+  await option.tap();
+  await tap(page, 'Начать заново');
+  await page.reload();
+  assert.equal((await snapshot(page)).state.eraProgression, true);
+  await tap(page, /^Стройка$/);
+  await tap(page, /^Хозяйство$/);
+  await page.locator('#build-tools').getByRole('button', { name:'Плавильня' }).tap();
+  const card = page.locator('[data-topic=stonecraft]');
+  assert.ok(await card.isVisible());
+  assert.match(await card.innerText(), /Сначала · Сухие припасы/);
+  assert.ok(await card.isDisabled());
+});
+
+test('phone science panel explains costs, powers a line and remembers a paused project', async t => {
+  const state = C.create(711), meta = C.emptyMeta();
+  state.research = { active:null, completed:['preservation', 'grid'], progress:{} };
+  state.stock.stone = 3;
+  const page = await mobile(t, { state, meta });
+  await page.keyboard.press('F3');
+  const sheet = page.locator('#sheet');
+  await sheet.getByText('Шлифовка камня', { exact:true }).tap();
+  assert.equal((await snapshot(page)).state.stock.stone, 0);
+  await sheet.getByText('Шлифовка камня', { exact:true }).tap();
+  await sheet.locator('summary').filter({ hasText:'Автоматика' }).tap();
+  await sheet.getByRole('button', { name:/^Каменные блоки/ }).tap();
+  await sheet.getByText(/Нужна постройка/).waitFor();
+  assert.ok(await sheet.evaluate(box => box.scrollWidth <= box.clientWidth));
+  await page.reload();
+  const snapshotState = (await snapshot(page)).state;
+  assert.equal(snapshotState.grid.line, 'blocks');
+  assert.equal(snapshotState.research.active, null);
+  assert.equal(snapshotState.research.progress.stonecraft, 0);
+  await page.keyboard.press('F3');
+  await sheet.getByText('Шлифовка камня', { exact:true }).tap();
+  assert.equal((await snapshot(page)).state.research.active, 'stonecraft');
+});
+
+test('phone grid controls open from a generator and persist dispatch and fuel choices', async t => {
+  const state = C.create(711, undefined, { scenario:'pioneers', colonyCount:1 });
+  const pos = C.home - C.W;
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.research = { completed:['grid','computing','atomic'], active:null, progress:{} };
+  state.grid = { installed:true, charge:12, line:null, batches:0 };
+  state.tick = 12; state.weather = 'clear'; state.pause = true;
+  for (const [i,type] of ['generator','battery','powerStation','heater','cooler'].entries()) {
+    state.tiles[pos+i] = {type,variant:0};
+  }
+  state.colonists.forEach((c,i) => c.from = c.pos = pos + 3*C.W + i);
+  const page = await mobile(t, {state,meta:C.emptyMeta()});
+  await page.touchscreen.tap(195,386);
+  await tap(page,/Управление сетью/);
+  const panel = page.locator('.power-panel[open]');
+  assert.match(await panel.innerText(), /12\/24/);
+  await tap(page,'Сначала цех');
+  await tap(page,'В запас');
+  assert.equal(await panel.locator('.priority .chosen').innerText(),'Сначала цех');
+  assert.ok(await panel.evaluate(box => box.scrollWidth <= box.clientWidth));
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_grid.png'), scale:'css'
+  });
+  await page.reload();
+  const { grid } = (await snapshot(page)).state;
+  assert.equal(grid.priority,'industry');
+  assert.equal(grid.fuelMode,'reserve');
+  await page.keyboard.press('F3');
+  await page.locator('.power-panel summary').tap();
+  await tap(page,'Не топить');
+  assert.equal((await snapshot(page)).state.grid.fuelMode,'off');
+});
+
+test('phone household shows history, recruits a skilled apprentice and saves the roster', async t => {
+  const state = C.create(711), meta = C.emptyMeta();
+  state.stock.food = 60;
+  state.colonists[0].skills.research.level = 3;
+  state.colonists[0].history.push({ tick:0, text:'Открытие · Полив полей' });
+  for (let i = 0; i < 3; i++) state.tiles[C.home - 3 * C.W + i].type = 'hut';
+  const page = await mobile(t, { state, meta });
+  await page.locator('.person').first().tap();
+  const sheet = page.locator('#sheet');
+  await sheet.getByText(/История жизни · поколение/).tap();
+  await sheet.getByText(/Открытие · Полив полей/).waitFor();
+  await sheet.getByText('Семья и ученики').tap();
+  await sheet.getByRole('button', { name:/^Пригласить ученика/ }).tap();
+  await page.reload();
+  assert.equal(await page.locator('.person').count(), 4);
+  assert.equal((await snapshot(page)).state.colonists[3].job, 'research');
+});
+
+test('equipment slots show a live outfit and remember independent orders on a phone', async t => {
+  const state = C.create(711), c = state.colonists[0];
+  c.gear = 'staff';
+  c.apparel = { torso:{ kind:'surcoat', wear:0 }, legs:{ kind:'greaves', wear:0 } };
+  const page = await mobile(t, { state, meta:C.emptyMeta() });
+  await page.locator('.person').first().tap();
+  await tap(page, /^Снаряжение .*Лазурная накидка/);
+  const panel = page.locator('#sheet');
+  const slot = id => panel.locator('[data-slot=' + id + ']');
+  assert.equal(await panel.locator('.equipment-slot').count(), 4);
+  const before = await panel.locator('.outfit-preview').evaluate(canvas => canvas.toDataURL());
+  await slot('head').tap();
+  await tap(page, /^Шляпа из лыка/);
+  await slot('legs').tap();
+  await tap(page, /^Плетёные сапоги/);
+  await slot('torso').tap();
+  await tap(page, /^Снять снаряжение/);
+  assert.notEqual(await panel.locator('.outfit-preview').evaluate(canvas => canvas.toDataURL()), before);
+  await page.reload();
+  const restored = (await snapshot(page)).state.colonists[0];
+  assert.deepEqual(restored.apparelOrders, { head:'strawHat', legs:'bastBoots' });
+  assert.equal(restored.gear, 'staff');
+  assert.equal(restored.apparel.torso, undefined);
+  assert.equal(restored.apparel.legs.kind, 'greaves');
+});
+
+test('a free grave blueprint explicitly displays zero delivered and zero required', async t => {
+  const state = C.create(711), pos = C.campPosition(state) + 3;
+  state.tiles[pos] = { type:'grass', variant:0 };
+  assert.ok(C.setOrder(state, pos, 'grave'));
+  const page = await mobile(t, { state, meta:C.emptyMeta() });
+  await page.touchscreen.tap(304,422);
+  await page.getByText('Завезено 0 / 0 · Без затрат', { exact:true }).waitFor();
 });
 
 test('a phone player can build a gear bench, equip a settler and leave the shield on the ground', { timeout: gameWait(30000) }, async t => {
@@ -1177,7 +1361,7 @@ test('a phone player can build a gear bench, equip a settler and leave the shiel
   assert.equal(saved.piles.find(pile => pile.key === 'gear-buckler').amount, 1);
 });
 
-test('a phone player orders a sling and sees its firing lanes when drafting the wearer', { timeout: gameWait(35000) }, async t => {
+test('a phone player orders a sling and sees its firing lanes by selecting the wearer', { timeout: gameWait(35000) }, async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const [wearer, craftsman] = state.colonists;
   Object.assign(state.stock, { wood: 48, stone: 10, food: 75 });
@@ -1208,8 +1392,7 @@ test('a phone player orders a sling and sees its firing lanes when drafting the 
       ellipse(x, y, rx, ry, ...rest);
     };
   });
-  await tap(page, 'Боевой режим');
-  assert.ok((await snapshot(page)).state.colonists[0].drafted);
+  assert.equal(await page.getByRole('button', {name:'Боевой режим'}).count(),0);
   await page.getByText(/точки на карте показывают свободную линию броска/).waitFor();
   await page.waitForFunction(() => window.firingDots.size > 5);
 });
@@ -1224,7 +1407,6 @@ test('a player chooses a wounded ally by touch for the staff or marks an enemy w
     for (let x = -3; x <= 3; x++) state.tiles[center + x] = { type: 'grass', variant: 0 };
     Object.assign(caster, { gear: desktop ? 'pike' : 'staff', pos: center, from: center });
     Object.assign(patient, { hp: 72, pos: desktop ? center - 2 : target, from: desktop ? center - 2 : target });
-    for (const person of [caster, patient, third]) C.setDraft(state, person.id, true);
     Object.assign(third, { pos: center - 3, from: center - 3 });
     state.threats.next = state.incidents.next = 10000;
     state.animals = desktop ? [{ id: 501, kind: 'wolf', pos: target, from: target, origin: target, hp: 30, staggerUntil: 100 }] : [];
@@ -1246,7 +1428,11 @@ test('a player chooses a wounded ally by touch for the staff or marks an enemy w
     }, { target, W: C.W });
     const portrait = page.locator(`.person[data-person="${caster.id}"]`);
     if (desktop) { await portrait.click(); await page.keyboard.press('t'); }
-    else { await portrait.tap(); await tap(page, 'Направить лечение'); }
+    else {
+      await portrait.tap();
+      assert.equal(await page.locator('.tactic[data-role="heal"] .tactic-badge canvas').count(), 1);
+      await tap(page, 'Направить лечение');
+    }
     await page.clock.runFor(80);
     assert.ok(await page.evaluate(() => window.tacticalMarker));
     const point = await page.evaluate(() => window.orderedCell);
@@ -1277,7 +1463,7 @@ test('a player chooses a wounded ally by touch for the staff or marks an enemy w
   }
 });
 
-test('right click runs a single map order and offers a keyboard-operable menu for several', async t => {
+test('right click opens a keyboard-operable menu for objects and moves immediately on empty ground', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const center = C.campPosition(state), [worker] = state.colonists;
   const tree = center + 2, bush = center + 3, goal = center + 4, stop = goal + C.W;
@@ -1303,6 +1489,7 @@ test('right click runs a single map order and offers a keyboard-operable menu fo
   await page.mouse.click(...chop, { button: 'right' });
   const menu = page.getByRole('menu', { name: 'Действия на карте' });
   assert.ok(await menu.getByRole('menuitem', { name: 'Расчистить с корнем' }).isVisible());
+  assert.ok(await menu.getByRole('menuitem', { name: 'Выбрать постройку' }).isVisible());
   await menu.getByRole('menuitem', { name: 'Срубить дерево' }).click();
   assert.ok(!(await snapshot(page)).state.tiles[tree].uproot);
   assert.equal((await snapshot(page)).state.colonists[0].task.job, 'wood');
@@ -1331,6 +1518,41 @@ test('right click runs a single map order and offers a keyboard-operable menu fo
   assert.deepEqual((await snapshot(page)).state.colonists[0].task.waypoints, [goal, stop]);
 });
 
+test('a phone tree inspector shows the real percentage and leaves the bar above the tree visible', async t => {
+  const state = C.create(711), tree=C.home, c=state.colonists[0];
+  state.tiles[tree]={type:'tree',order:'wood',variant:0};
+  c.pos=c.from=tree-1;
+  c.task={job:'wood',pos:tree,path:[],work:2};
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.touchscreen.tap(195,422);
+  const bar=page.getByRole('progressbar',{name:'Ход работы'});
+  await bar.waitFor();
+  assert.equal(await bar.getAttribute('aria-valuenow'),'40');
+  assert.match(await bar.innerText(),/Ива.*40%/);
+  assert.match(await page.locator('.object-beauty').innerText(),/Красота \+2/);
+  const sheet=await page.locator('#sheet').boundingBox();
+  assert.ok(sheet.y+sheet.height<370 || sheet.y>440);
+});
+
+test('a phone leisure card shows memories and persists a single planned outing', async t => {
+  const state=C.create(711), c=state.colonists[0];
+  c.recreation=32;
+  c.memory={kind:'talk',tick:0,name:'Марта',mood:7};
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.locator('.person').first().tap();
+  await tap(page,/^Досуг 32%/);
+  const panel=page.locator('.pastime-detail');
+  assert.match(await panel.innerText(),/Марта.*\+7/);
+  const explore=panel.getByRole('button',{name:'Разведка'});
+  await explore.tap();
+  assert.equal(await explore.getAttribute('aria-pressed'),'true');
+  await explore.tap();
+  assert.equal((await snapshot(page)).state.colonists[0].leisurePlan,undefined);
+  await panel.getByRole('button',{name:'Прогулка'}).tap();
+  await page.reload();
+  assert.equal((await snapshot(page)).state.colonists[0].leisurePlan,'walk');
+});
+
 test('a tree and a berry bush offer uprooting alongside normal harvest on the phone', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const tree = C.home - C.W, bush = tree + 1;
@@ -1349,11 +1571,144 @@ test('a tree and a berry bush offer uprooting alongside normal harvest on the ph
   assert.equal(saved.tiles[bush].order, 'clearPlants');
 });
 
+test('a selected resident can attack visitors or neighbours and control furniture from the context menu', async t => {
+  const state = C.create(711, undefined, {scenario:'pioneers',colonyCount:2});
+  const [actor, neighbour] = state.colonists, group = state.valley.groups[0], guest = group.members[0];
+  const at = C.home - C.W;
+  for (let x=-3;x<=3;x++) state.tiles[at+x] = {type:'grass',variant:0};
+  actor.pos = actor.from = C.home;
+  neighbour.pos = neighbour.from = at-1;
+  guest.pos = guest.from = at;
+  group.met = true;
+  const goat = {id:555, kind:'goat', pos:at+2, from:at+2, origin:at+2};
+  state.animals = [goat]; state.piles = []; state.stacks = [];
+  state.tiles[at+1].type = 'bed';
+  state.pause = true;
+  const page = await mobile(t,{state,meta:C.emptyMeta()},true);
+  const portrait = page.locator('.person[data-person="0"]');
+  await portrait.click();
+  assert.equal(await page.getByRole('button',{name:/боевой режим/i}).count(),0);
+  const menu = page.getByRole('menu');
+  await page.mouse.click(550,337,{button:'right'});
+  const attack = menu.getByRole('menuitem',{name:/^Атаковать/});
+  assert.match(await attack.innerText(),/отношения −15/);
+  assert.equal((await snapshot(page)).state.valley.groups[0].reputation,group.reputation);
+  await attack.click();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.colonists[0].task.settler,guest.id);
+  assert.equal(saved.valley.groups[0].reputation,group.reputation-15);
+  await portrait.click();
+  await page.getByRole('button',{name:/Прекратить атаку/}).click();
+  assert.equal((await snapshot(page)).state.colonists[0].task,null);
+  await page.mouse.click(497,337,{button:'right'});
+  assert.match(await attack.innerText(),/Свой поселенец/);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(603,337,{button:'right'});
+  await menu.getByRole('menuitem',{name:'Разобрать'}).waitFor();
+  await menu.getByRole('menuitem',{name:'Перенести',exact:true}).waitFor();
+  await menu.getByRole('menuitem',{name:/Закрепить место/}).click();
+  assert.equal((await snapshot(page)).state.tiles[at+1].bedOwner,actor.id);
+  await page.mouse.click(656,337,{button:'right'});
+  await menu.getByRole('menuitem',{name:/Охотиться/}).waitFor();
+  await menu.getByRole('menuitem',{name:/Осмотреть · Дикая коза/}).waitFor();
+  assert.equal((await snapshot(page)).state.colonists[0].task,null);
+  await attack.click();
+  assert.equal((await snapshot(page)).state.colonists[0].task.animal,goat.id);
+});
+
+test('right click and long press offer direct rescue and capture for both types of fallen visitor', async t => {
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:2});
+  const [actor,patient]=state.colonists, faction=state.valley.groups[0], guest=faction.members[0];
+  const prisoner=faction.members.pop(), pos=C.home-5*C.W;
+  for(let y=-6;y<=0;y++) for(let x=-3;x<=3;x++) state.tiles[C.home+y*C.W+x]={type:'grass',variant:0};
+  actor.pos=actor.from=C.home;
+  for (const [c,cell] of [[patient,pos],[guest,pos-1]]) Object.assign(c,{from:cell,pos:cell,hp:18,casualty:{deadline:42}});
+  state.valley.prisoners.push({person:prisoner,pos:pos+1,status:'down',until:28,faction:faction.id});
+  state.pause=true; state.animals=[]; state.stacks=[]; state.piles=[];
+  for (const desktop of [true,false]) {
+    const page=await mobile(t,{state,meta:C.emptyMeta()},desktop);
+    const menu=page.getByRole('menu',{name:'Действия на карте'});
+    const open=async dx=>{
+      await page.locator('.person[data-person="0"]').click();
+      if (desktop) await page.mouse.click(550+53*dx,126,{button:'right'});
+      else {
+        const touch=await page.context().newCDPSession(page);
+        await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:195+36*dx,y:241}]});
+        await menu.waitFor();
+        await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+        await touch.detach();
+      }
+    };
+    await open(0);
+    assert.equal(await menu.getByRole('menuitem',{name:/^Захватить/}).count(),0);
+    await menu.getByRole('menuitem',{name:/^Перенести ·/}).click();
+    assert.equal((await snapshot(page)).state.colonists[0].task.patient,patient.id);
+    for (const [dx,person] of [[-1,guest],[1,prisoner]]) {
+      await page.evaluate(({state,key})=>localStorage.setItem(key,JSON.stringify({state,meta:Colony.emptyMeta()})),{state,key});
+      await page.reload();
+      await open(dx);
+      await menu.getByRole('menuitem',{name:/^Захватить/}).click();
+      const saved=(await snapshot(page)).state;
+      assert.equal(saved.colonists[0].task.prisoner,person.id);
+      assert.equal(saved.colonists[0].task.job,'capture');
+    }
+  }
+});
+
+test('right click moves a generator and directly assigns a loose stack to the selected hauler',async t=>{
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:1});
+  const pos=C.home-C.W;
+  for(let x=-3;x<=3;x++) state.tiles[pos+x]={type:'grass',variant:0};
+  state.tiles[pos].type='generator';
+  state.colonists.forEach((c,i)=>c.from=c.pos=C.home+i);
+  state.research={completed:['grid'],active:null,progress:{}};
+  state.grid={installed:true,charge:6,batches:0,line:null};
+  state.pause=true;
+  state.animals=[]; state.stacks=[]; state.piles=[{pos:pos+2,key:'stone',amount:3}];
+  const page=await mobile(t,{state,meta:C.emptyMeta()},true);
+  const menu=page.getByRole('menu');
+  await page.mouse.click(550,337,{button:'right'});
+  await menu.getByRole('menuitem',{name:'Перенести',exact:true}).click();
+  await page.mouse.click(497,337);
+  assert.equal((await snapshot(page)).state.reinstalls[pos].target,pos-1);
+  await page.locator('.person[data-person="0"]').click();
+  await page.mouse.click(656,337,{button:'right'});
+  await menu.getByRole('menuitem',{name:/^Перенести ·/}).click();
+  const [actor]=(await snapshot(page)).state.colonists;
+  assert.equal(actor.task.job,'haul');
+  assert.equal(actor.task.key,'stone');
+});
+
+test('phone triage prioritizes the nearest deadline and calls a medic for illness', async t=>{
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:1});
+  const [sick,urgent,medic]=state.colonists;
+  Object.assign(sick,{ailment:'fever',sick:61,hp:57});
+  Object.assign(urgent,{casualty:{deadline:13},hp:14});
+  medic.job='heal';
+  state.pause=true;
+  state.stock.meds=1;
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await tap(page,'Меню');
+  await tap(page,/^Раненые и больные/);
+  const rows=page.locator('.care-queue button:visible');
+  assert.match(await rows.first().innerText(),/6,5 ч/);
+  assert.match(await rows.nth(1).innerText(),/Лихорадка/);
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_triage.png'),scale:'css'
+  });
+  await rows.nth(1).tap();
+  await tap(page,/Позвать медика/);
+  const saved=(await snapshot(page)).state;
+  assert.equal(saved.colonists[2].task.patient,sick.id);
+  assert.equal(saved.colonists[0].task.healer,medic.id);
+  assert.equal(saved.stock.meds,1);
+});
+
 test('a retreating wolf can be inspected or attacked by right click and long press', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const center = C.campPosition(state), [fighter] = state.colonists, pos = center - 5 * C.W;
   for (let y = 0; y <= 5; y++) state.tiles[center - y * C.W] = { type: 'grass', variant: 0 };
-  Object.assign(fighter, { pos: center, from: center, drafted: true });
+  Object.assign(fighter, { pos: center, from: center });
   const wolf = { id: 501, kind: 'wolf', pos, from: pos, origin: center - 10 * C.W, hp: 1, threat: true, behavior: 'withdrawing' };
   state.animals = [wolf];
   state.threats.active = { kind: 'pack', name: 'Волчья стая', phase: 'retreat', until: 36, count: 1, pos };
@@ -1369,7 +1724,9 @@ test('a retreating wolf can be inspected or attacked by right click and long pre
       await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     }
     const menu = page.getByRole('menu', { name: 'Действия на карте' });
+    assert.equal(await page.locator('#sheet').isVisible(), false);
     assert.ok(await menu.getByRole('menuitem', { name: 'Осмотреть · Волк' }).isVisible());
+    assert.ok(await menu.getByRole('menuitem', { name: 'Сведения об угрозе' }).isVisible());
     await menu.getByRole('menuitem', { name: 'Атаковать · Волк' }).click();
     const [saved] = (await snapshot(page)).state.colonists;
     assert.equal(saved.task.job, 'engage');
@@ -1806,6 +2163,162 @@ test('a phone player can set rules for one stockpile without changing the adjoin
   assert.equal(await page.getByRole('button', { name: 'Любые припасы' }).getAttribute('aria-pressed'), 'true');
 });
 
+test('room inspector on a phone previews a cleanup, saves its priority and explains both mood memories', async t => {
+  const state = C.create(711), entry = C.home - 2*C.W;
+  state.animals = []; state.piles = []; state.stacks = [];
+  for (let y=-5;y<=-1;y++) for (let x=-3;x<=3;x++) {
+    const wall = y === -5 || y === -1 || Math.abs(x) === 3;
+    state.tiles[C.home+x+y*C.W] = {type:wall ? x === 0 && y === -1 ? 'door' : 'wall' : 'grass',floor:!wall,variant:0};
+  }
+  state.tiles[entry-2*C.W-1].type = 'bed';
+  state.tiles[entry-2*C.W+1].type = 'table';
+  state.grime = { [entry]:{kind:'mud',amount:2,owner:-1}, [entry+1]:{kind:'food',amount:1,owner:-1} };
+  state.colonists[0].roomThoughts = {
+    sleep:{label:'Уютно',mood:3,until:state.tick+32},
+    meal:{label:'Неуютно',mood:-2,until:state.tick+13}
+  };
+  const page = await mobile(t,{state,meta:C.emptyMeta()});
+  await tap(page,'Показать красоту');
+  await page.touchscreen.tap(195,350);
+  const caption = page.locator('#beauty-room');
+  await caption.waitFor();
+  assert.match(await caption.innerText(),/Спальня · Столовая.*Чистота 64%/);
+  await page.touchscreen.tap(195,350);
+  const room = page.locator('.room-report');
+  await room.waitFor();
+  assert.match(await room.innerText(),/Уборка повысит уют с \d+ до \d+/);
+  assert.match(await room.innerText(),/Следы грязи · -6/);
+  assert.ok(await room.evaluate(e => e.scrollWidth <= e.clientWidth+1));
+  await tap(page,/Убрать комнату в первую очередь/);
+  assert.equal((await snapshot(page)).state.grime[entry+1].urgent,true);
+  await page.reload();
+  await page.touchscreen.tap(195,350);
+  await tap(page,/Снять приоритет уборки/);
+  assert.equal((await snapshot(page)).state.grime[entry].urgent,false);
+  await page.keyboard.press('Escape');
+  await page.locator('.person').first().tap();
+  await tap(page,/^Досуг/);
+  const detail = await page.locator('.pastime-detail').innerText();
+  assert.match(detail,/Сон · Уютно · \+0,13.*16 ч/);
+  assert.match(detail,/Обед · Неуютно · -0,17.*6,5 ч/);
+});
+
+test('phone temperature layer reads the room and opens a persistent thermostat on the second tap', async t => {
+  const state = C.create(711, undefined, { scenario:'pioneers', colonyCount:1 });
+  const pos = C.home - C.W;
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.research = { completed:['grid'], active:null, progress:{} };
+  state.tick = 18; state.weather = 'heat'; state.pause = true;
+  for (let y=-2; y<=2; y++) for (let x=-2; x<=2; x++) {
+    const type = y===2 && !x ? 'door' : Math.abs(x) === 2 || Math.abs(y) === 2 ? 'wall' : 'grass';
+    state.tiles[pos+x+y*C.W] = {type,variant:0};
+  }
+  Object.assign(state.tiles[pos], {type:'cooler', air:22});
+  state.colonists.forEach((c,i) => c.from = c.pos = pos + 3*C.W + i);
+  const page = await mobile(t, {state,meta:C.emptyMeta()});
+  assert.equal(await page.locator('#outdoor-value').innerText(), '40°');
+  await tap(page,'Показать крыши');
+  await tap(page,'Показать температуру');
+  assert.equal(await page.locator('#show-roofs').getAttribute('aria-pressed'),'false');
+  await page.touchscreen.tap(195,386);
+  await page.locator('#temperature-panel').waitFor();
+  assert.match(await page.locator('#air-reading').innerText(), /22 °C/);
+  assert.match(await page.locator('#air-effect').innerText(), /Закрытая комната/);
+  assert.equal(await page.locator('#sheet').isVisible(),false);
+  await page.touchscreen.tap(195,386);
+  await page.locator('.thermostat').waitFor();
+  await tap(page,'Снизить температуру');
+  await tap(page,'Выключить');
+  assert.deepEqual((await snapshot(page)).state.tiles[pos].thermostat, {target:23,enabled:false});
+  await page.reload();
+  await page.touchscreen.tap(195,386);
+  assert.equal(await page.locator('.thermostat strong').innerText(), '23 °C');
+  await tap(page,'Включить');
+  await tap(page,'Повысить температуру');
+  assert.deepEqual((await snapshot(page)).state.tiles[pos].thermostat, {target:24,enabled:true});
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('u');
+  await page.locator('#temperature-panel').waitFor();
+  await tap(page,'Показать красоту');
+  await page.locator('#temperature-panel').waitFor({state:'hidden'});
+  await page.keyboard.press('Escape');
+  await tap(page,'Время и цель экспедиции');
+  assert.match(await page.locator('.forecast-day').first().innerText(),/Зной\s+26…40°/);
+});
+
+test('beauty mode shows local scores, pins touch targets, and keeps normal inspection on a second tap', async t => {
+  const state = C.create(711, C.emptyMeta(), { scenario:'pioneers' });
+  const center = C.home - C.W;
+  for (let y=-3; y<=3; y++) for (let x=-3; x<=3; x++) state.tiles[center+y*C.W+x] = { type:'grass', variant:0 };
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.tiles[center].floor = true;
+  state.tiles[center+1] = {type:'lamp'};
+  state.tiles[center-1] = {type:'boulder'};
+  state.piles.push({key:'stone',amount:3,pos:center-C.W});
+  const page = await mobile(t, {state, meta:C.emptyMeta()});
+  const button = page.locator('#show-beauty'), legend = page.locator('#beauty-panel');
+  assert.equal(await button.getAttribute('aria-pressed'),'false');
+  await tap(page,'Показать красоту');
+  await page.touchscreen.tap(195,386);
+  await legend.waitFor();
+  await page.waitForFunction(() => document.getElementById('beauty-score').textContent === '+2');
+  assert.equal(await button.getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#beauty-rank').innerText(),'Приятно');
+  assert.match(await page.locator('#beauty-effect').innerText(),/\+0,06/);
+  assert.equal(await page.locator('#sheet').isVisible(),false);
+  assert.equal(await page.locator('#show-roofs').getAttribute('aria-pressed'),'false');
+  assert.equal(await page.locator('#show-stockpiles').getAttribute('aria-pressed'),'false');
+  await page.touchscreen.tap(195,386);
+  await page.locator('.object-beauty').waitFor();
+  assert.match(await page.locator('.object-beauty').textContent(),/Вокруг \+2.*Приятно/);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('f');
+  await legend.waitFor({state:'hidden'});
+  assert.equal(await button.getAttribute('aria-pressed'),'false');
+});
+
+test('beauty hotkey follows the mouse and skips cells hidden by fog even at the edge of vision', async t => {
+  const state = C.create(711, C.emptyMeta(), {scenario:'pioneers'});
+  state.visionEnabled = true;
+  state.animals = [];
+  state.colonists.length = 1;
+  state.colonists[0].pos = state.colonists[0].from = C.home;
+  for (let x=-2; x<=10; x++) for (let y=-2; y<=2; y++) state.tiles[C.home+x+y*C.W] = {type:'grass',variant:0};
+  state.tiles[C.home+9] = {type:'lamp'};
+  const page = await mobile(t, {state,meta:C.emptyMeta()}, true);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      const [canvas,,view] = args;
+      const C = Colony.forMap(1), step = ColonyArt.T*view.scale;
+      window.testSpot = { x:view.x + (C.home%C.W+.5)*step, y:view.y+(Math.floor(C.home/C.W)+.5)*step, step };
+      render(...args);
+      const ratio = canvas.width/view.width;
+      const data = canvas.getContext('2d').getImageData((window.testSpot.x+step*4)*ratio,window.testSpot.y*ratio,1,1);
+      window.beautyPixel = String(data.data);
+    };
+  });
+  await page.waitForFunction(() => window.testSpot);
+  const {x,y,step} = await page.evaluate(() => window.testSpot);
+  const original = await page.evaluate(() => window.beautyPixel);
+  await page.keyboard.press('f');
+  await page.mouse.move(x+8*step,y);
+  await page.waitForFunction(() => document.querySelector('#beauty-effect').textContent.includes('Неполный обзор'));
+  assert.equal(await page.locator('#beauty-score').innerText(),'0');
+  assert.notEqual(await page.evaluate(() => window.beautyPixel),original);
+  await page.mouse.move(x+9*step,y);
+  await page.waitForFunction(() => document.querySelector('#beauty-rank').textContent === 'Нет обзора');
+  await page.keyboard.press('F10');
+  await page.waitForFunction(() => document.querySelector('#beauty-score').textContent === '+4');
+  await page.keyboard.press('u');
+  await page.waitForFunction(() => document.querySelector('#air-reading').textContent.includes('°C'));
+  await page.keyboard.press('F10');
+  await page.waitForFunction(() => document.querySelector('#air-reading').textContent === 'Нет обзора');
+  await page.keyboard.press('Escape');
+  await page.locator('#temperature-panel').waitFor({state:'hidden'});
+  await page.locator('#beauty-panel').waitFor({state:'hidden'});
+});
+
 test('the stockpile overlay toggles by touch and keyboard independently of roofs', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const pos = C.campPosition(state) - 2;
@@ -2116,7 +2629,7 @@ test('desktop Build Copy preserves shape, lets the player rotate, and queues cop
   assert.equal(saved.stock.wood, state.stock.wood);
 });
 
-test('desktop camera and drafted settlers accept mouse and keyboard commands', async t => {
+test('desktop camera and selected settlers accept mouse and keyboard commands without a mode switch', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta);
   const person = state.colonists[0];
   person.pos = person.from = C.home;
@@ -2162,17 +2675,15 @@ test('desktop camera and drafted settlers accept mouse and keyboard commands', a
   await press('Period');
   await page.getByRole('heading', { name: /^Ива ·/ }).waitFor();
   await press('KeyR');
-  await page.getByRole('button', { name: 'Снять боевой режим' }).waitFor();
+  assert.equal(await page.getByRole('button',{name:/боевой режим/i}).count(),0);
   await page.mouse.click(603, 390, { button: 'right' });
   await page.keyboard.down('Shift');
   await page.mouse.click(603, 443, { button: 'right' });
   await page.keyboard.up('Shift');
-  const drafted = (await snapshot(page)).state.colonists[0];
-  assert.ok(drafted.drafted);
-  assert.equal(drafted.task.pos, C.home + C.W + 1);
-  assert.deepEqual(drafted.task.path, [C.home + 1, C.home + C.W + 1]);
-  await press('KeyR');
-  assert.equal((await snapshot(page)).state.colonists[0].drafted, undefined);
+  const moved = (await snapshot(page)).state.colonists[0];
+  assert.equal(moved.drafted,undefined);
+  assert.equal(moved.task.pos, C.home + C.W + 1);
+  assert.deepEqual(moved.task.path, [C.home + 1, C.home + C.W + 1]);
 });
 
 test('desktop box selection and shift click can move an undrafted squad', async t => {
@@ -2189,8 +2700,19 @@ test('desktop box selection and shift click can move an undrafted squad', async 
   await page.mouse.click(550, 443);
   await page.keyboard.up('Shift');
   assert.equal(await page.locator('#people [aria-pressed=true]').count(), 3);
+  await page.evaluate(() => {
+    const render = ColonyArt.render;
+    ColonyArt.render = (...args) => {
+      if (args[13].formation) window.groupTargets = args[13].formation;
+      return render(...args);
+    };
+  });
+  await page.mouse.move(603, 443);
+  await page.waitForFunction(() => window.groupTargets?.length === 3);
+  const preview = await page.evaluate(() => window.groupTargets);
   await page.mouse.click(603, 443, { button: 'right' });
   const people = (await snapshot(page)).state.colonists;
+  for (const { id, end } of preview) assert.equal(people.find(p => p.id === id).task.pos, end);
   const destination = C.home + C.W + 1;
   assert.ok(people.every(person => !person.drafted && person.task?.job === 'move'));
   assert.ok(people.some(person => person.task.pos === destination));
@@ -3127,6 +3649,26 @@ test('a wall stroke queues a row of sections and keeps the tool open for another
   assert.equal(await page.locator('#map-tip').isVisible(), false);
 });
 
+test('the mouse wheel scrolls the build catalog without Shift only while hovering it', async t => {
+  const page = await mobile(t, fixture, true);
+  await page.getByRole('button', { name: 'Стройка', exact: true }).click();
+  const tools = page.locator('#build-tools');
+  await page.evaluate(() => {
+    window.mapWheels = 0;
+    document.getElementById('world').addEventListener('wheel', () => window.mapWheels++);
+  });
+  await tools.locator('button').first().hover();
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => document.getElementById('build-tools').scrollLeft > 0);
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(() => document.getElementById('build-tools').scrollLeft === 0);
+  assert.equal(await page.evaluate(() => window.mapWheels), 0);
+  await page.mouse.move(550, 300);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => window.mapWheels === 1);
+  assert.equal(await tools.evaluate(row => row.scrollLeft), 0);
+});
+
 test('construction categories show separate room parts and hide ready-made buildings', async t => {
   const page = await mobile(t);
   await tap(page, 'Стройка');
@@ -3139,7 +3681,7 @@ test('construction categories show separate room parts and hide ready-made build
   }
   for (const name of ['Деревянная стена', 'Деревянная дверь', 'Дощатый пол', 'Платформа на воде', 'Кровать', 'Спальное место', 'Складская полка', 'Обеденный стол', 'Лавка',
     'Больничная кровать', 'Плита для готовки', 'Складская зона', 'Посевная зона', 'Деревянная ограда', 'Калитка',
-    'Метка загона', 'Плетёный заслон', 'Крыша', 'Снять пол', 'Снять крышу']) assert.ok(names.includes(name), name);
+    'Метка загона', 'Плетёный заслон', 'Крыша', 'Снять пол', 'Снять крышу', 'Обогреватель', 'Охладитель']) assert.ok(names.includes(name), name);
   assert.equal(names.some(name => /Хижина|Амбар|Лазарет|4×4/.test(name)), false);
 
   await tap(page, 'Мебель');
@@ -3672,6 +4214,47 @@ test('a phone player can use either cell of a legacy two-cell kitchen', async t 
   assert.deepEqual(C.kitchenCells(saved, kitchen), [kitchen, wing]);
 });
 
+test('stove and butcher table animate at their centers after rotation, with a still reduced-motion pose', async t => {
+  const page = await mobile(t);
+  const samples = await page.evaluate(() => {
+    const C = Colony.forMap(1), A = ColonyArt;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const g = canvas.getContext('2d');
+    const results = [];
+    for (const rotation of [0,1,2,3]) for (const job of ['cook','butcher']) {
+      const type = job === 'cook' ? 'kitchen' : 'butcherTable';
+      const meta = Colony.emptyMeta(), s = Colony.create(711,meta,{mapVersion:1});
+      s.tick = 8; s.pause = false; s.animals = []; s.piles = []; s.stacks = [];
+      s.colonists.length = 1;
+      const pos = C.home, person = s.colonists[0];
+      for (let y=-4;y<=4;y++) for (let x=-4;x<=4;x++) s.tiles[pos + y*C.W + x] = {type:'grass',variant:0};
+      const cells = C.buildingFootprint(pos,type,rotation);
+      s.tiles[pos] = {type,rotation,variant:0};
+      for (const cell of cells.slice(1)) s.tiles[cell] = {type:job === 'cook' ? 'kitchenPart' : 'buildingPart', partOf:pos};
+      person.pos = person.from = C.productionCell(s,pos);
+      person.task = {job,pos,path:[],work:0};
+      if (job === 'cook') person.task.input = {virtual:true,amount:1};
+      else person.carry = {key:'carcass-boar',amount:1};
+      C.advance(s,meta);
+      const center = cells[1];
+      const view = { x:128-(center%C.W+.5)*A.T*3, y:128-(Math.floor(center/C.W)+.5)*A.T*3,scale:3 };
+      const frame = (blend,reduce) => {
+        A.render(canvas,s,view,500,blend,null,null,null,[],[],[],reduce,'story',{lighting:false,ambientMotion:false});
+        return String(g.getImageData(77,65,102,62).data);
+      };
+      results.push({ job:C.workActivity(s)[0]?.job, rotation, motion:frame(.31,false)!==frame(.72,false),
+        still:frame(.31,true)===frame(.72,true) });
+    }
+    return results;
+  });
+  assert.equal(samples.length,8);
+  for (const [i, sample] of samples.entries()) {
+    assert.equal(sample.job,i%2 ? 'butcher' : 'cook');
+    assert.ok(sample.motion && sample.still, JSON.stringify(sample));
+  }
+});
+
 test('work makes the target move and keeps a still pose in reduced motion', async t => {
   const page = await mobile(t);
   const result = await page.evaluate(() => {
@@ -3744,7 +4327,7 @@ test('a woodcutting impact waits for the axe to land even across a pause', async
   assert.ok(contact >= .39 && contact < .46, `axe contact at phase ${contact}`);
 });
 
-test('a rabbit hunt draws the combat windup and strike with a short fall', async t => {
+test('a rabbit hunt keeps the windup, strike and fall without an attack arc', async t => {
   const state = C.create(711), hunter = state.colonists[0];
   const rabbit = state.animals.find(animal => animal.kind === 'rabbit');
   hunter.pos = hunter.from = C.home;
@@ -3761,15 +4344,17 @@ test('a rabbit hunt draws the combat windup and strike with a short fall', async
       if (radius === 11) arcs.add(context.lineWidth);
       arc(x, y, radius, ...args);
     };
-    window.huntAnimations = { arcs, strike: false, fallen: false };
+    window.huntAnimations = { arcs, windup:false, strike:false, fallen:false };
     ColonyArt.render = (canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest) => {
       render(canvas, state, view, now, blend, selected, target, placing, draft, valid, effects, ...rest);
+      if (effects.some(event => event.kind === 'windup')) window.huntAnimations.windup = true;
       if (effects.some(event => event.kind === 'meleeHit')) window.huntAnimations.strike = true;
       if (effects.some(event => event.fallen?.kind === 'rabbit')) window.huntAnimations.fallen = true;
     };
   });
   await tap(page, 'Запустить время');
-  await page.waitForFunction(() => window.huntAnimations.fallen && window.huntAnimations.strike && window.huntAnimations.arcs.has(1.5));
+  await page.waitForFunction(() => window.huntAnimations.fallen && window.huntAnimations.strike && window.huntAnimations.windup);
+  assert.deepEqual(await page.evaluate(() => [...window.huntAnimations.arcs]), []);
   await tap(page, 'Пауза');
   assert.ok((await snapshot(page)).state.animals.find(animal => animal.id === rabbit.id).returnAt);
 });
@@ -4002,6 +4587,65 @@ test('work assignments persist and a mining level focuses the worker and pauses 
   assert.ok(await page.evaluate(() => window.levelUpView.tick) > focus.tick);
 });
 
+test('ability cards show distinct art, current ranks and a pairing, then support keyboard selection', async t => {
+  const state = C.create(711), person = state.colonists[0];
+  person.perks = ['doubleStrike','wood.rhythm'];
+  state.offers = [{ id:person.id, job:'wood', level:4, cards:['axeCrit','wood.rhythm','coppice'] }];
+  const page = await mobile(t, { state, meta:C.emptyMeta() });
+  await page.emulateMedia({ reducedMotion:'reduce' });
+  await page.locator('#perk-queue').evaluate(b => b.click());
+  const cards = page.locator('.perk-options button');
+  const data = await page.evaluate(() => {
+    const tiers = { 'Обычная':'common', 'Редкая':'rare', 'Эпическая':'epic' };
+    const seen = new Map(), duplicates = [];
+    for (const perk of Colony.perks) {
+      const tile = ColonyArt.perkIllustration(perk, tiers[perk.rarity]);
+      const marker = ColonyAbilities.signal({perk:perk.id,kind:'learned'});
+      if (marker.label !== perk.name) throw Error(perk.id);
+      const art = tile.toDataURL();
+      if (seen.has(art)) duplicates.push([seen.get(art),perk.id]);
+      seen.set(art,perk.id);
+    }
+    const bounds = document.querySelector('#sheet').getBoundingClientRect();
+    const status = [...document.querySelectorAll('.perk-options button')].map(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.y >= bounds.top &&
+        rect.bottom <= document.querySelector('#perk-footer').getBoundingClientRect().top + 1;
+    });
+    return { status, duplicates };
+  });
+  assert.deepEqual(data.duplicates, []);
+  assert.deepEqual(data.status, [true,true,true]);
+  assert.match(await cards.nth(1).textContent(), /12% → 19,2%/);
+  assert.match(await cards.first().textContent(), /20% → 30%/);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await cards.first().evaluate(b => b.matches(':focus')), true);
+  await page.keyboard.press('1');
+  const result = await snapshot(page);
+  assert.equal(result.state.offers.length, 0);
+  assert.equal(result.state.colonists[0].perks.filter(id => id === 'axeCrit').length, 1);
+  assert.equal(result.state.tick, state.tick);
+});
+
+test('ability redraw works once across reload and never spends time', async t => {
+  const state = C.create(711);
+  state.offers = [{ id:state.colonists[0].id, job:'wood', level:2, cards:['grain','cleave','timberRelay'] }];
+  const page = await mobile(t, { state, meta:C.emptyMeta() });
+  await page.locator('#perk-queue').evaluate(b => b.click());
+  await page.keyboard.press('r');
+  const offer = (await snapshot(page)).state.offers[0];
+  assert.ok(offer.redrawn);
+  assert.ok(offer.cards.every(id => !state.offers[0].cards.includes(id)));
+  await page.reload();
+  await page.locator('#perk-queue').evaluate(b => b.click());
+  assert.ok(await page.locator('#perk-redraw').isDisabled());
+  await page.keyboard.press('r');
+  const saved = (await snapshot(page)).state;
+  assert.deepEqual(saved.offers[0], offer);
+  assert.equal(saved.tick, state.tick);
+});
+
+
 test('a queued level can be postponed or chosen from a paused map with reduced motion', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), [woodcutter, miner] = state.colonists;
   state.offers = [
@@ -4200,7 +4844,8 @@ test('terrain chunks cover every pixel at shared edges and corners at fractional
   t.after(() => safari.close());
   const page = await mobile(t, null, false, safari);
   const seams = await page.evaluate(() => {
-    const state = structuredClone(Colony.create(711, Colony.emptyMeta(), { mapVersion: 3 }));
+    // A structured clone strips the linked colony accessors used by the renderer.
+    const state = Colony.create(711, Colony.emptyMeta(), { mapVersion: 3 });
     const A = ColonyArt, engine = Colony.forMap(3), { W } = engine;
     state.weather = 'clear';
     state.colonists = state.animals = state.piles = state.stacks = [];
@@ -4259,6 +4904,33 @@ test('floor boards meet walls and doors without spilling onto the outside', asyn
   });
   assert.ok(colors.slice(0, 2).every(([red, green, blue]) => red > green + 10 && green > blue), JSON.stringify(colors));
   assert.ok(colors.slice(2).every(([red, green]) => green > red), JSON.stringify(colors));
+});
+
+test('door panels open along both wall axes and keep the passage centered', async t => {
+  const page = await mobile(t);
+  const frames = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const g = canvas.getContext('2d', { willReadFrequently:true });
+    g.setTransform(4, 0, 0, 4, 64, 64);
+    const frames = [];
+    for (const vertical of [false, true]) for (const open of [0, .5, 1]) {
+      g.clearRect(-16, -16, 32, 32);
+      ColonyIllustration.portal(g, vertical, open, false);
+      const pixels = g.getImageData(0, 0, 128, 128).data;
+      const opaque = (along, across) => {
+        const x = vertical ? across : along, y = vertical ? along : across;
+        return pixels[((64 + 4*y) * 128 + 64 + 4*x) * 4 + 3] > 200;
+      };
+      for (const across of [-3, 3]) frames.push([-10, -6, -2, 2, 6, 10].map(x => opaque(x, across)));
+    }
+    return frames;
+  });
+  const closed = [true, true, true, true, true, true];
+  const halfway = [true, true, false, false, true, true];
+  const open = [true, false, false, false, false, true];
+  const run = [closed, closed, halfway, halfway, open, open];
+  assert.deepEqual(frames, [...run, ...run]);
 });
 
 test('wall runs render flush with corners, doors, mixed materials and queued sections', async t => {
@@ -4581,6 +5253,253 @@ test('lighting can be switched off and stays off after reload without WebGL', as
   assert.equal(await page.evaluate(() => window.lightPasses), last);
   await page.reload();
   assert.equal((await snapshot(page)).settings.lighting, false);
+});
+
+test('storybook fields join across a chunk edge and show the planted crop through harvest', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const C = Colony.forMap(3), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 3, colonyCount: 1 });
+    state.visionEnabled = false;
+    state.colonists = state.piles = state.stacks = state.animals = [];
+    state.tick = 12;
+    state.weather = 'clear';
+    for (let y=58; y<=68; y++) for (let x=58; x<=68; x++) {
+      state.tiles[y*C.W+x] = { type: 'grass', variant: 0 };
+    }
+    const a = 62*C.W+63;
+    const field = state.tiles[a] = { type: 'field' };
+    state.tiles[a+1] = { type: 'field' };
+    const canvas = document.createElement('canvas'), size = A.T * 2;
+    canvas.width = canvas.height = size * 4;
+    const view = { x: -62*size, y: -61*size, scale: 2, min: .1 };
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const draw = () => {
+      A.invalidateTerrain();
+      for (let i=0; i<2; i++) A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true, 'story');
+      return canvas.toDataURL();
+    };
+    const images = [draw()];
+    const seam = [-1,0].map(side => [...g.getImageData(size*2+side, size+12, 1, 1).data].slice(0,3));
+    for (const ready of [44,32,19,12]) { field.ready = ready; images.push(draw()); }
+    field.fieldCrop = 'roots';
+    const same = draw() === images.at(-1);
+    for (const plantedCrop of ['roots','greens']) { field.plantedCrop = plantedCrop; images.push(draw()); }
+    return { seam, same, distinct: new Set(images).size };
+  });
+  assert.ok(result.seam.every(([r,g,b]) => r > g && g > b), JSON.stringify(result.seam));
+  assert.ok(result.same, 'choosing the next crop must leave the standing plants unchanged');
+  assert.equal(result.distinct, 7);
+});
+
+test('storybook lamplight stops at a closed door and the sun casts shadows on opposite sides of a tree', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const C = Colony.forMap(3), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 3, colonyCount: 1 });
+    state.visionEnabled = false;
+    state.colonists = state.piles = state.stacks = state.animals = [];
+    state.weather = 'clear';
+    const at = (x,y) => (72+y)*C.W + 72+x;
+    const clear = () => {
+      for (let y=-4; y<=11; y++) for (let x=-4; x<=11; x++) {
+        state.tiles[at(x,y)] = { type: 'grass', biome: 'meadow', variant: 0 };
+      }
+    };
+    clear();
+    const canvas = document.createElement('canvas'), size = A.T * 2;
+    canvas.width = canvas.height = size * 7;
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const view = { x: -72 * size, y: -72 * size, scale: 2, min: .1 };
+    const draw = (tick, time=0) => {
+      state.tick = tick;
+      A.render(canvas, state, view, time, 1, null, null, null, [], [], [], true, 'story');
+    };
+    const average = (x,y) => {
+      const px = g.getImageData(x*size-5,y*size-5,10,10).data;
+      let red=0, green=0, blue=0;
+      for (let i=0; i<px.length; i+=4) { red+=px[i]; green+=px[i+1]; blue+=px[i+2]; }
+      return { warm:(red-blue)/100, green:green/100 };
+    };
+    state.tiles[at(2,3)].type = 'lamp';
+    for (let y=0; y<7; y++) state.tiles[at(3,y)].type = y===3 ? 'door' : 'wall';
+    draw(36);
+    const closed = average(4.21,3.38).warm;
+    state.tiles[at(3,3)].doorOpen = true;
+    draw(36);
+    const open = average(4.21,3.38).warm;
+    clear();
+    const ground = tick => {
+      draw(tick);
+      return [average(2.77,4.32).green, average(4.46,4.32).green];
+    };
+    const dawn = ground(2), dusk = ground(27);
+    state.tiles[at(3,3)] = { type: 'tree', biome: 'birch', variant: 1 };
+    const morning = ground(2), evening = ground(27);
+    const still = canvas.toDataURL();
+    draw(27,2700);
+    return { open, closed, left: dusk[0]-evening[0], right: dawn[1]-morning[1],
+      dawnLeft: dawn[0]-morning[0], duskRight: dusk[1]-evening[1], stable: still===canvas.toDataURL() };
+  });
+  assert.ok(result.open > result.closed + 12, JSON.stringify(result));
+  assert.ok(result.left > result.dawnLeft + 8 && result.right > result.duskRight + 8, JSON.stringify(result));
+  assert.ok(result.stable);
+});
+
+test('storybook water, mineral seams and lanterns survive camera chunk and style changes', async t => {
+  const page = await mobile(t);
+  const result = await page.evaluate(() => {
+    const C = Colony.forMap(3), A = ColonyArt;
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 3, colonyCount: 1 });
+    state.visionEnabled = false;
+    state.colonists = state.piles = state.stacks = state.animals = [];
+    state.weather = 'clear';
+    state.tick = 12;
+    for (let y = -2; y <= 8; y++) for (let x = -2; x <= 8; x++) {
+      const type = y === 1 ? 'water' : y === 2 ? 'copperVein' : y === 3 ? 'ironVein' :
+        x === 2 && y === 5 ? 'lamp' : 'grass';
+      state.tiles[(61 + y) * C.W + 61 + x] = { type, biome: 'meadow', variant: 0 };
+    }
+    const canvas = document.createElement('canvas'), size = A.T * 2;
+    canvas.width = canvas.height = size * 7;
+    const view = { x: -61 * size, y: -61 * size, scale: 2, min: .1 };
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const rgb = (x,y) => [...g.getImageData(x * size, y * size, 1, 1).data].slice(0,3);
+    const render = (mode, time) => {
+      for (let i=0; i<6; i++) A.render(canvas, state, view, time, 1, null, null, null, [], [], [], true, mode);
+      return canvas.toDataURL();
+    };
+    const day = render('story', 0);
+    const seam = y => [2.98, 3.02].map(x => rgb(x,y));
+    const water = seam(1.5), copper = seam(2.5), iron = seam(3.5);
+    const alternate = render('ink', 0), again = render('story', 3500);
+    state.tick = 36;
+    const night = render('story', 0), lit = rgb(2.9,5.5), unlit = rgb(5.5,5.5);
+    state.weather = 'cold';
+    state.tick = 60;
+    const snow = render('story', 0);
+    return { water, copper, iron, lit, unlit, stable: day === again,
+      variants: new Set([day, alternate, night, snow]).size };
+  });
+  assert.ok(result.water.every(([r,g,b]) => g > r && b > r + 30), JSON.stringify(result.water));
+  assert.ok(result.copper.every(([r,,b]) => r > b + 40), JSON.stringify(result.copper));
+  assert.ok(result.iron.every(([r,,b]) => b > r + 18), JSON.stringify(result.iron));
+  assert.ok(result.lit[0] - result.lit[2] > result.unlit[0] - result.unlit[2], JSON.stringify(result));
+  assert.equal(result.variants, 4);
+  assert.ok(result.stable, 'reduced motion and a round trip through another mode preserve the scene');
+});
+
+test('phone-sized landmarks and appliances remain distinct by day, at night and in bad weather', async t => {
+  const page = await mobile(t);
+  const { failures, frames } = await page.evaluate(capture => {
+    const C = Colony.forMap(1), A = ColonyArt;
+    const s = C.create(711, undefined, {mapVersion:1, scenario:'pioneers', colonyCount:1});
+    s.visionEnabled = false;
+    s.animals = []; s.piles = []; s.stacks = []; s.colonists = [];
+    const size = 36, canvas = document.createElement('canvas'), start = C.W * 44 + 48;
+    const types = ['hut','damagedHut','pantry','infirmary','beacon','pen','grave','stove','heater','cooler','cistern','lamp',
+      'ruins','spring','oldMill','reeds','generator','battery','powerStation','smelter'];
+    const pos = i => start + (i % 4) * 2 + Math.floor(i / 4) * C.W * 2;
+    for (let y=-3;y<=10;y++) for (let x=-3;x<=9;x++) {
+      s.tiles[start+y*C.W+x] = {type:'grass', biome:'meadow', variant:0};
+    }
+    canvas.width = size*8; canvas.height = size*10;
+    const g = canvas.getContext('2d',{willReadFrequently:true});
+    const view = { x: -(start%C.W)*size, y: -(Math.floor(start/C.W)-1)*size, scale:size/A.T, min:.1 };
+    const paint = occupied => {
+      types.forEach((type,i) => { s.tiles[pos(i)].type = occupied ? type : 'grass'; });
+      A.invalidateTerrain();
+      A.render(canvas,s,view,0,1,null,null,null,[],[],[],true,'story');
+      return types.map((_,i) => g.getImageData(i%4*2*size,(1+Math.floor(i/4)*2)*size,size,size).data);
+    };
+    const different = (a,b) => {
+      let n=0;
+      for (let i=0;i<a.length;i+=4) {
+        if (Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>72) n++;
+      }
+      return n;
+    };
+    const failures = [], frames = {};
+    for (const [tick,weather] of [[12,'clear'],[36,'clear'],[36,'storm'],[12,'cold']]) {
+      s.tick=tick; s.weather=weather;
+      const empty = paint(false), scene = paint(true);
+      if (capture) frames[weather+tick] = canvas.toDataURL().split(',')[1];
+      for (const [i,type] of types.entries()) {
+        const area = different(empty[i],scene[i]);
+        if (area<85) failures.push({weather,tick,type,area});
+      }
+      for (const [a,b] of [['hut','damagedHut'],['hut','pantry'],['hut','infirmary'],['heater','cooler'],['stove','heater'],
+        ['stove','generator'],['heater','generator'],['generator','battery'],['battery','powerStation'],['cooler','powerStation']]) {
+        const area = different(scene[types.indexOf(a)],scene[types.indexOf(b)]);
+        if (area<110) failures.push({weather,tick,a,b,area});
+      }
+    }
+    return { failures, frames };
+  }, !!process.env.AMBER_SCREENSHOTS);
+  for (const [name,data] of Object.entries(frames)) {
+    require('node:fs').writeFileSync(resolve(require('node:os').tmpdir(),'amber_'+name+'.png'),Buffer.from(data,'base64'));
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('all professions keep a distinct roster portrait for the same resident and weather', async t => {
+  const page = await mobile(t);
+  const matches = await page.evaluate(() => {
+    const C=Colony.forMap(1), person=C.create(711).colonists[0];
+    const canvas = document.createElement('canvas');
+    canvas.width=31; canvas.height=33;
+    const g=canvas.getContext('2d',{willReadFrequently:true}), matches=[];
+    for (const weather of ['clear','rain','cold']) {
+      const seen=new Map();
+      for (const job of Object.keys(C.jobs)) {
+        const portrait=ColonyArt.portrait({...person, job},'story',weather);
+        g.clearRect(0,0,31,33);
+        g.drawImage(portrait,0,0,31,33);
+        const key=canvas.toDataURL();
+        if (seen.has(key)) matches.push([weather,job,seen.get(key)]);
+        seen.set(key,job);
+      }
+    }
+    return matches;
+  });
+  assert.deepEqual(matches, []);
+});
+
+test('storybook atlas marks only explored settlements and keeps labels off their flags', async t => {
+  const page = await mobile(t, fixture, true);
+  const counts = await page.evaluate(() => {
+    const A = ColonyArt, C = Colony.forMap(3);
+    const state = C.create(711, C.emptyMeta(), { mapVersion: 3, colonyCount: 6 });
+    const canvas = document.createElement('canvas');
+    canvas.width = 900; canvas.height = 640;
+    const view = { x: 150, y: 20, min: .1, scale: .1 };
+    const pin = ColonyIllustration.pin, seen = [];
+    ColonyIllustration.pin = (g, x, y, color, own) => {
+      seen.push({ x, y, own });
+      pin(g, x, y, color, own);
+    };
+    const paint = fog => {
+      seen.length = 0;
+      state.visionEnabled = fog;
+      A.render(canvas, state, view, 0, 1, null, null, null, [], [], [], true, 'story');
+      const labels = A.siteLabels(canvas, view, state);
+      const overlaps = seen.some(p => labels.some(l => l.x < p.x + 10 && l.x+l.width > p.x-10 &&
+        l.y < p.y && l.y+l.height > p.y-22));
+      return [seen.length, seen.filter(p => p.own).length, overlaps];
+    };
+    try { return [paint(true), paint(false), paint(true)]; }
+    finally { ColonyIllustration.pin = pin; }
+  });
+  assert.deepEqual(counts, [[1,1,false],[6,1,false],[1,1,false]]);
+});
+
+test('storybook menu descriptions fit the controls at a narrow phone width', async t => {
+  const page = await mobile(t);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await tap(page, 'Меню');
+  const heights = await page.locator('#sheet-body .action').evaluateAll(buttons =>
+    buttons.map(button => button.scrollHeight - button.clientHeight));
+  assert.ok(heights.length && heights.every(extra => extra <= 1), JSON.stringify(heights));
 });
 
 test('graphics swaps the live world and portraits without resetting the colony', async t => {

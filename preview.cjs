@@ -6,9 +6,15 @@ const { networkInterfaces } = require('node:os');
 const types = {
   '/index.html': 'text/html; charset=utf-8',
   '/style.css': 'text/css; charset=utf-8',
+  '/multiplayer.css': 'text/css; charset=utf-8',
+  '/multiplayer.js': 'text/javascript; charset=utf-8',
   '/trail.js': 'text/javascript; charset=utf-8',
+  '/civilization.js': 'text/javascript; charset=utf-8',
+  '/climate.js': 'text/javascript; charset=utf-8',
   '/audio.js': 'text/javascript; charset=utf-8',
   '/sim.js': 'text/javascript; charset=utf-8',
+  '/illustration.js': 'text/javascript; charset=utf-8',
+  '/abilities.js': 'text/javascript; charset=utf-8',
   '/art.js': 'text/javascript; charset=utf-8',
   '/lighting.js': 'text/javascript; charset=utf-8',
   '/app.js': 'text/javascript; charset=utf-8',
@@ -21,6 +27,10 @@ function preview() {
     const url = new URL(request.url, 'http://127.0.0.1');
     const name = url.pathname === '/' ? '/index.html' : url.pathname;
     if (!Object.hasOwn(types, name)) { response.writeHead(404).end(); return; }
+    if (name === '/multiplayer.js' && !request.socket.server.listenerCount('upgrade')) {
+      response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
     try {
       const file = await fs.promises.readFile(name === '/apple-touch-icon.png' ? appIcon : path.join(webRoot, name));
       response.writeHead(200, { 'Content-Type': types[name], 'Cache-Control': 'no-store' }).end(file);
@@ -44,6 +54,17 @@ if (require.main === module) {
     process.exitCode = 1;
   } else {
     const server = preview();
+    let hasWs = false;
+    try { require.resolve('ws'); hasWs = true; } catch { /* Local preview also runs without dependencies. */ }
+    if (hasWs && process.getBuiltinModule?.('node:sqlite')) {
+      const network = require('./server/rooms.cjs').attach(server);
+      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
+        server.close();
+        await network.close();
+      });
+    } else {
+      console.warn('Одиночная игра. Для мультиплеера установите Node.js 24 и выполните npm ci.');
+    }
     server.on('error', error => {
       console.error(error.code === 'EADDRINUSE' ? 'Address already in use. Use another PORT or close the existing preview.' : error.message);
       process.exitCode = 1;

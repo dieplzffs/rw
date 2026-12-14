@@ -36,6 +36,353 @@ function queueRoomParts(s, plan) {
   for (const {pos, type} of plan) if (type && type !== 'wall') assert.ok(C.setOrder(s, pos, type), type);
 }
 
+function peacefulCamp(count = 3) {
+  const meta = C.emptyMeta(), s = C.create(711,meta);
+  s.colonists.length = count;
+  s.animals = []; s.piles = []; s.stacks = [];
+  for (let pos = 0; pos < s.tiles.length; pos++) s.tiles[pos] = { type:'grass', variant:0 };
+  s.tick = 6; s.weather = 'clear'; s.pause = false;
+  s.threats.next = s.incidents.next = 10000;
+  for (const [i,c] of s.colonists.entries()) {
+    c.pos = c.from = C.home + i;
+    for (const job of Object.keys(C.workTypes)) C.setWorkPriority(s,c.id,job,0);
+  }
+  return { s, meta };
+}
+
+test('recreation pairs meet before talking, keep one clock on reload and form a friendship', () => {
+  const {s,meta} = peacefulCamp(2);
+  const [a,b] = s.colonists;
+  b.pos = b.from = a.pos + 3;
+  s.bonds['0:1'] = 2;
+  a.recreation = b.recreation = 20;
+  C.advance(s,meta);
+  assert.equal(a.task.kind, 'talk');
+  assert.equal(b.task.partner, a.id);
+  assert.equal(C.bond(s,a,b), 2);
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(restored);
+  const [p,q] = restored.colonists;
+  restored.pause = false;
+  until(restored,meta,() => !!p.memory, 7);
+  assert.equal(C.distance(p.pos,q.pos),1);
+  assert.equal(C.bond(restored,p,q), 3);
+  assert.equal(p.memory.partner,q.id);
+  assert.equal(q.memory.topic,p.memory.topic);
+  assert.ok(p.recreation > 45 && q.recreation > 45);
+});
+
+test('recreation interruption frees both participants without rewarding an unfinished conversation', () => {
+  const {s,meta} = peacefulCamp(2);
+  const [a,b] = s.colonists;
+  assert.ok(C.colonyCommand(s,C.colonyId(s),{kind:'leisure',person:a.id,activity:'talk'}));
+  C.advance(s,meta);
+  assert.equal(a.task.kind,'talk');
+  assert.ok(C.setDraft(s,b.id,true));
+  C.advance(s,meta);
+  assert.equal(a.task,null);
+  assert.equal(C.bond(s,a,b),0);
+  assert.equal(a.memory,undefined);
+  assert.equal(C.planLeisure(s,b.id,'explore'),false);
+});
+
+test('recreation scouting reveals terrain on foot and returns to the departure cell', () => {
+  const {s,meta} = peacefulCamp(1);
+  s.visionEnabled = true;
+  C.vision(s);
+  const original = s.explored, c = s.colonists[0], start = c.pos;
+  assert.ok(C.planLeisure(s,c.id,'explore'));
+  assert.equal(original,s.explored);
+  C.advance(s,meta);
+  assert.equal(c.task.kind,'explore');
+  assert.ok(C.distance(c.pos,start) <= 1);
+  assert.ok(C.distance(c.task.pos,start)>8);
+  until(s,meta,()=>c.memory?.kind==='explore' && !c.task,32);
+  assert.equal(c.pos,start);
+  assert.notEqual(s.explored,original);
+});
+
+test('recreation mental breaks have warnings, two behaviors, a cooldown and help from friends', () => {
+  for (const trait of ['calm','hardy']) {
+    const {s,meta} = peacefulCamp(2);
+    const [a,b] = s.colonists;
+    a.trait=trait; a.mood=9; a.strain=3; a.nextLeisure=60;
+    b.nextLeisure=60;
+    C.advance(s,meta);
+    assert.ok(s.log.some(entry=>entry.text.includes('на грани срыва')));
+    a.strain=14;
+    s.bonds['0:1']=3;
+    C.advance(s,meta);
+    assert.equal(a.task.kind,trait==='calm'?'quiet':'restless');
+    until(s,meta,()=>!!a.composedUntil,14);
+    assert.equal(a.memory.partner,b.id);
+    assert.equal(b.memory.kind,'support');
+    assert.ok(C.bond(s,a,b)>3);
+    assert.ok(a.mood>18);
+    assert.ok(a.composedUntil>s.tick);
+  }
+});
+
+test('beauty survey matches the mood calculation, credits each tile once and respects fog', () => {
+  const {s} = peacefulCamp(1);
+  const pos = C.home;
+  s.tiles[pos] = {type:'grass',floor:true,floorKind:'tileFloor'};
+  s.tiles[pos + 1] = {type:'table',floor:true};
+  s.tiles[pos + 2] = {type:'furniturePart',partOf:pos + 1};
+  s.tiles[pos - 1] = {type:'wall'};
+  s.tiles[pos - 2] = {type:'lamp'};
+  s.animals = [{id:100,kind:'deer',pos:pos+C.W}];
+  s.piles.push({key:'stone',amount:3,pos:pos+C.W});
+  s.fires = [{pos:pos-C.W,until:30}];
+  const survey = C.beautySurvey(s);
+  for (const cell of [pos, pos+2, pos-C.W, pos+C.W, pos-2, 0, C.W-1, s.tiles.length-1]) {
+    const current = survey.read(cell,true);
+    assert.deepEqual(survey.read(cell),C.surroundings(s,cell));
+    assert.equal(current.cells.reduce((total,t)=>total+t.value,0),current.score);
+    assert.equal(current.partial,false);
+  }
+  assert.equal(survey.read(pos,true).cells.some(t=>t.pos===pos-2),false);
+  assert.equal(survey.read(pos).score,2+1+3+3-2-10);
+  s.visionEnabled=true;
+  const edge = pos+8;
+  s.tiles[edge+1] = {type:'lamp'};
+  const limited = C.beautySurvey(s);
+  assert.equal(limited.read(edge+1,true),null);
+  assert.ok(limited.read(edge,true).partial);
+  assert.equal(limited.read(edge).score,0);
+  assert.equal(limited.read(edge,true).cells.some(t=>t.pos===edge+1),false);
+  s.visionEnabled=false;
+  assert.equal(C.beautySurvey(s).read(edge).score,C.beauty.lamp);
+});
+
+test('beauty counts furniture once, excludes hidden clutter and changes mood', () => {
+  const {s,meta} = peacefulCamp(1), other = structuredClone(s);
+  assert.ok(Object.values(C.builds).every(obj=>Number.isFinite(obj.beauty)));
+  const pos = C.home;
+  s.tiles[pos+1] = {type:'table'};
+  s.tiles[pos+2] = {type:'furniturePart',partOf:pos+1};
+  assert.equal(C.surroundings(s,pos).score,C.beauty.table);
+  s.tiles[pos+1] = {type:'wall'};
+  s.tiles[pos+2] = {type:'lamp'};
+  assert.equal(C.surroundings(s,pos).score,0);
+  s.tiles[pos+1] = {type:'grass',variant:5};
+  assert.equal(C.surroundings(s,pos).score,C.beauty.lamp+C.beauty.berries);
+  other.piles.push({key:'stone',amount:3,pos:pos+1});
+  assert.ok(C.surroundings(other,pos).clutter<0);
+  C.advance(s,meta); C.advance(other,structuredClone(meta));
+  assert.ok(s.colonists[0].mood>other.colonists[0].mood);
+});
+
+test('work progress reads the actual woodcutting and station timers, including a linked cell', () => {
+  const {s} = peacefulCamp(1), c = s.colonists[0];
+  const pos = c.pos+1;
+  s.tiles[pos] = {type:'tree',order:'wood'};
+  c.task = {job:'wood',pos,path:[],work:2};
+  assert.equal(C.workProgress(s,pos).fraction, .4);
+  s.tiles[pos] = {type:'butcherTable'};
+  s.tiles[pos+1] = {type:'furniturePart',partOf:pos};
+  c.task = {job:'butcher',pos,path:[],work:3};
+  assert.equal(C.workProgress(s,pos+1).fraction,.75);
+  c.task=null;
+  assert.equal(C.workProgress(s,pos),null);
+});
+
+function furnishedCamp(count = 1) {
+  const {s,meta} = peacefulCamp(count), at = (x,y) => C.home + x + C.W*y;
+  for (let y=-5; y<=-1; y++) for (let x=-3; x<=3; x++) {
+    const wall = Math.abs(x) === 3 || y === -5 || y === -1;
+    s.tiles[at(x,y)] = wall ? { type:x === 0 && y === -1 ? 'door' : 'wall' } : { type:'grass', floor:true };
+  }
+  const bed = at(-2,-4), table = at(1,-4), seat = at(2,-4), entry = at(0,-2);
+  s.tiles[bed].type = 'bed';
+  s.tiles[bed+C.W] = { type:'furniturePart', partOf:bed, floor:true };
+  s.tiles[table].type = 'table';
+  s.tiles[table+C.W] = { type:'furniturePart', partOf:table, floor:true };
+  s.tiles[seat].type = 'bench';
+  s.tiles[at(-2,-2)].type = 'lamp';
+  return {s,meta,at,bed,table,seat,entry};
+}
+
+test('room report follows the walls, roles, free floor and fog without double-counting furniture', () => {
+  const {s,at,bed,table,entry} = furnishedCamp();
+  const r = C.roomReport(s,bed+C.W);
+  assert.deepEqual(r.roles,['Спальня','Столовая']);
+  assert.equal(r.area,15);
+  assert.equal(r.free,9);
+  assert.equal(r.decor,15+3+3+1+4);
+  assert.equal(r.cleanliness,100);
+  assert.ok(r.sleep > 0 && r.meal > 0);
+  const visibility = new Uint8Array(s.tiles.length).fill(1);
+  visibility[entry] = 0;
+  assert.equal(C.roomReport(s,entry,visibility),null);
+  assert.deepEqual(C.roomReport(s,bed,visibility),{partial:true});
+  s.tiles[at(0,-1)].doorOpen = true;
+  s.roofs = { [entry]:false };
+  assert.equal(C.roomReport(s,table).roof,14);
+  for (let y=-4;y<=-2;y++) s.tiles[at(0,y)].type = 'wall';
+  assert.deepEqual(C.roomReport(s,bed).roles,['Спальня']);
+  assert.deepEqual(C.roomReport(s,table).roles,['Столовая']);
+  s.tiles[at(-3,-3)].type = 'grass';
+  assert.equal(C.roomReport(s,bed),null);
+  assert.equal(C.roomReport(s,table).area,6);
+});
+
+test('room impressions come from completed activities, persist on reload and expire separately', () => {
+  const {s,meta,bed,seat,table} = furnishedCamp(), c = s.colonists[0];
+  c.pos = c.from = bed;
+  c.energy = 80;
+  c.task = { job:'rest',pos:bed,path:[] };
+  C.advance(s,meta);
+  assert.equal(C.roomMood(s,c),0);
+  until(s,meta,() => !!c.roomThoughts?.sleep,4);
+  assert.ok(C.roomMood(s,c) > 0);
+  c.pos = c.from = seat;
+  c.carry = {key:'meal',amount:1};
+  c.task = {job:'eat',pos:table,seat,path:[]};
+  C.advance(s,meta);
+  assert.equal(c.roomThoughts.meal,undefined);
+  C.advance(s,meta);
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(restored);
+  const p = restored.colonists[0], {sleep,meal} = p.roomThoughts;
+  assert.ok(meal.mood > 0);
+  assert.equal(C.roomMood(restored,p),sleep.mood/C.DAY + meal.mood/(C.DAY/2));
+  restored.tick = meal.until;
+  assert.equal(C.roomMood(restored,p),sleep.mood/C.DAY);
+  restored.tick = sleep.until;
+  assert.equal(C.roomMood(restored,p),0);
+});
+
+test('rain tracks mud through a door, haulers reserve it, walk to it and clean after reload', () => {
+  const {s,meta,entry,bed} = furnishedCamp(2), [a,b] = s.colonists;
+  s.weather = 'rain';
+  const before = C.roomReport(s,entry), beauty = C.beautySurvey(s).read(entry).score;
+  a.task = {job:'move',path:[C.home-C.W,entry],pos:entry};
+  until(s,meta,() => a.pos === entry,5);
+  assert.equal(s.grime[entry].kind,'mud');
+  assert.equal(C.beautySurvey(s).read(entry).score,beauty-3);
+  assert.ok(C.roomReport(s,bed).score < before.score);
+  C.advance(s,meta);
+  assert.equal(C.workProgress(s,entry),null,'disabled hauling includes cleaning');
+  assert.ok(C.colonyCommand(s,-1,{kind:'clean',pos:bed,urgent:true}));
+  assert.equal(s.grime[entry].urgent,true);
+  assert.ok(C.setWorkPriority(s,b.id,'haul',1));
+  C.advance(s,meta);
+  assert.equal(b.task.job,'clean');
+  assert.equal(C.workProgress(s,entry).done,0);
+  C.setWorkPriority(s,a.id,'haul',1);
+  until(s,meta,() => C.workProgress(s,entry)?.done > 0,5);
+  assert.notEqual(a.task?.job,'clean');
+  assert.ok(C.distance(b.pos,entry) <= 1);
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(restored);
+  restored.pause = false;
+  until(restored,meta,() => !restored.grime[entry],5);
+  assert.equal(C.roomReport(restored,bed).cleanliness,100);
+  assert.equal(C.surroundings(restored,entry).score,beauty);
+});
+
+test('food preparation leaves real waste, room priority stays local and rain washes exposed dirt', () => {
+  const {s,meta,at,bed,entry} = furnishedCamp(), c = s.colonists[0];
+  const kitchen = at(-1,-4), spot = at(-1,-3);
+  s.tiles[kitchen].type = 'kitchen';
+  c.pos = c.from = spot;
+  c.task = {job:'cook',pos:kitchen,workCell:spot,work:2.99,path:[],input:{virtual:true,key:'food',amount:1}};
+  C.advance(s,meta);
+  assert.equal(s.grime[spot].kind,'food');
+  s.tiles[kitchen].type = 'butcherTable';
+  c.carry = {key:'carcass-rabbit',amount:1};
+  c.task = {job:'butcher',pos:kitchen,workCell:spot,work:3.99,path:[]};
+  C.advance(s,meta);
+  assert.equal(s.grime[spot].kind,'scraps');
+  assert.equal(s.grime[spot].amount,3);
+  s.grime[entry] = {kind:'mud',amount:3,owner:-1};
+  s.grime[C.home] = {kind:'mud',amount:1,owner:-1};
+  assert.ok(C.roomReport(s,bed).sleep < 0);
+  assert.ok(C.colonyCommand(s,-1,{kind:'clean',pos:bed,urgent:true}));
+  assert.equal(s.grime[entry].urgent,true);
+  assert.equal(s.grime[spot].urgent,true);
+  assert.equal(s.grime[C.home].urgent,undefined);
+  s.weather = 'rain';
+  until(s,meta,() => !s.grime[C.home],8);
+  assert.equal(s.grime[C.home],undefined);
+  assert.equal(s.grime[spot].amount,3);
+});
+
+test('research slows down only for a dirty lab in the same room', () => {
+  function study(dirtPos) {
+    const {s,meta,at} = furnishedCamp(), c = s.colonists[0];
+    const desk = at(-1,-4);
+    s.tiles[desk].type = 'researchBench';
+    if (dirtPos) s.grime = { [dirtPos]:{ kind:'mud', amount:3, owner:-1 } };
+    s.research = { active:'preservation',progress:{},completed:[] };
+    c.pos = c.from = C.productionCell(s,desk);
+    c.task = {job:'research',pos:desk,topic:'preservation',work:0,path:[]};
+    C.advance(s,meta);
+    return s.research.progress.preservation;
+  }
+  const normal = study();
+  assert.ok(normal > 0);
+  assert.equal(study(C.home),normal);
+  assert.ok(study(C.home-2*C.W) < normal);
+});
+
+test('room choice favours the cleaner nearby bedroom and dining room, with assigned beds first', () => {
+  function choose(meal, assigned) {
+    const {s,meta,at,bed,table} = furnishedCamp(), c = s.colonists[0];
+    for (let y=-4;y<=-1;y++) s.tiles[at(0,y)].type = 'wall';
+    s.tiles[at(1,-1)].type = s.tiles[at(-1,-1)].type = 'door';
+    s.tiles[bed].type = s.tiles[table].type = meal ? 'table' : 'bed';
+    s.tiles[at(-1,-4)].type = s.tiles[at(2,-4)].type = meal ? 'bench' : 'lamp';
+    s.grime = { [at(1,-2)]:{kind:'mud',owner:-1,amount:3} };
+    if (assigned) assert.ok(C.setBedOwner(s,table,c.id));
+    if (meal) {
+      s.tick = 15;
+      c.carry = {key:'meal',amount:1};
+    } else c.energy = 20;
+    C.advance(s,meta);
+    assert.equal(c.task.job,meal ? 'eat' : 'rest');
+    assert.equal(c.task.pos,assigned ? table : bed);
+  }
+  choose(false,false);
+  choose(false,true);
+  choose(true,false);
+});
+
+test('room hygiene affects hospital bed recovery, leaving ordinary rest unchanged', () => {
+  function heal(hospital,dirty) {
+    const {s,meta,bed,entry} = furnishedCamp(), c = s.colonists[0];
+    if (hospital) s.tiles[bed].type = 'hospitalBed';
+    if (dirty) s.grime = { [entry]:{kind:'mud',owner:-1,amount:3} };
+    c.pos = c.from = bed;
+    c.hp = 42;
+    c.recovery = 'requested';
+    c.task = {job:'convalesce',pos:bed,path:[],covered:true};
+    C.advance(s,meta);
+    return c.hp;
+  }
+  assert.ok(heal(true,false) > heal(true,true));
+  assert.equal(heal(false,false),heal(false,true));
+});
+
+test('housekeeping belongs to the occupying colony and shares one map across a frontier save', () => {
+  const meta = Sim.emptyMeta(), initial = Sim.create(711,meta,{scenario:'pioneers',colonyCount:2});
+  const bot = initial.valley.groups[0], pos = bot.members[0].pos;
+  initial.tiles[pos] = {type:'grass',floor:true,colony:bot.id};
+  initial.grime = { [pos]:{kind:'mud',amount:2,owner:bot.id} };
+  const s = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(initial))));
+  Sim.expandSave(s);
+  s.pause = false;
+  s.visionEnabled = false;
+  const g = s.valley.groups[0];
+  assert.equal(s.grime,g.grime);
+  assert.equal(Sim.colonyCommand(s,-1,{kind:'clean',pos,urgent:true}),false);
+  assert.ok(Sim.colonyCommand(s,g.id,{kind:'clean',pos,urgent:true}));
+  until(s,meta,() => g.members.some(p => p.task?.job === 'clean'),10);
+  assert.equal(s.colonists.some(p => p.task?.job === 'clean'),false);
+  until(s,meta,() => !s.grime[pos],12);
+});
+
 test('the colony bot resumes a compact save and reaches evacuation on a frontier map', () => {
   const meta = Sim.emptyMeta(), first = Sim.create(711, meta, { scenario: 'pioneers' });
   assert.equal(!!first.autoColony, false);
@@ -2055,6 +2402,22 @@ test('raiders steal from a real stack, retreat with the amount and leave no hunt
   assert.equal(state.piles.some(pile => pile.key === 'carcass-raider'), false);
 });
 
+test('a retreating raider can exit a room from inside without blocking its doorway forever', () => {
+  const s = threatFixture(711), meta = C.emptyMeta(), center = C.W * 12 + 5;
+  for (let x = 0; x < 5; x++) s.tiles[center-5+x] = { type:'grass' };
+  for (let y=-1; y<=1; y++) for (let x=-1; x<=1; x++) {
+    s.tiles[center + y*C.W + x] = { type: (x || y) ? 'wall' : 'grass' };
+  }
+  const door = s.tiles[center - 1] = { type:'door' };
+  const raider = { id:1001, kind:'raider', pos:center, from:center, origin:center, threat:true, behavior:'withdrawing' };
+  s.animals = [raider];
+  s.threats.active = { kind:'raid', name:'Налётчики', phase:'retreat', count:1, pos:center };
+  until(s, meta, () => raider.pos === center - 1, 4);
+  assert.ok(door.doorOpen);
+  until(s, meta, () => !s.animals.includes(raider), 20);
+  assert.ok(!door.doorOpen);
+});
+
 test('retreating raiders survive the old timeout and leave individually by the map edge', () => {
   const state = threatFixture(3), meta = C.emptyMeta();
   const trapped = 12 * C.W + 5, route = 16 * C.W;
@@ -2528,6 +2891,75 @@ test('a wall blueprint can be replaced by a door before construction', () => {
   assert.ok(C.setOrder(state, wooded, 'door'));
   assert.equal(state.tiles[wooded].order, 'wood');
   assert.equal(state.tiles[wooded].afterCut, 'door');
+});
+
+test('ability redraws are single-use, deterministic and survive a compact save', () => {
+  const state = Sim.create(711, Sim.emptyMeta(), { mapVersion:3, colonyCount:1 }), worker = state.colonists[0];
+  const cards = ['coppice', 'axeCrit', 'wood.pace'];
+  const offer = { id: worker.id, job: 'wood', level: 2, cards };
+  state.offers = [offer];
+  const before = structuredClone(state);
+  assert.equal(C.redraw(state, structuredClone(offer)), false);
+  assert.ok(C.redraw(state));
+  assert.equal(state.rng, before.rng);
+  assert.equal(state.tick, before.tick);
+  assert.ok(C.redraw(before));
+  assert.deepEqual(before.offers, state.offers);
+  assert.equal(new Set(offer.cards).size, 3);
+  assert.ok(offer.cards.every(id => !cards.includes(id) && C.perks.find(p => p.id === id).job === 'wood'));
+  const restored = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(state))));
+  assert.equal(C.redraw(restored), false);
+  assert.equal(C.pick(restored, cards[1]), false);
+  assert.ok(C.pick(restored, offer.cards[0]));
+  assert.equal(C.pick(restored, offer.cards[0]), false);
+  worker.perks = C.perks.map(perk => perk.id);
+  for (const job of Object.keys(C.workTypes)) {
+    const repeats = ['pace', 'ease', 'focus'].map(key => job + '.' + key);
+    const last = { id: worker.id, job, level: 24, cards: repeats };
+    state.offers = [last];
+    assert.ok(C.redraw(state));
+    assert.equal(new Set(last.cards).size, 3);
+    assert.ok(last.cards.includes(job + '.rhythm'));
+    assert.ok(last.cards.every(id => id.startsWith(job + '.')));
+  }
+});
+
+test('each ability branch has one symmetric pairing derived only from owned perks', () => {
+  const jobs = new Set();
+  for (const perk of C.perks) {
+    const c = { perks: [perk.id] };
+    const link = C.perkLink(c, perk.id);
+    if (!link || link.id !== perk.id) continue;
+    assert.equal(link.active, false);
+    assert.equal(C.perkValue(c, perk.id), link.base);
+    assert.equal(C.perks.find(p => p.id === link.partner).job, perk.job);
+    assert.equal(C.perkLink(c, link.partner).ready, true);
+    c.perks.unshift(link.partner);
+    assert.equal(C.perkLink(c, link.partner).active, true);
+    assert.equal(C.perkValue(c, perk.id), link.enhanced);
+    assert.ok(link.enhanced > link.base);
+    assert.ok(!jobs.has(perk.job));
+    jobs.add(perk.job);
+  }
+  assert.deepEqual(jobs, new Set(Object.keys(C.workTypes)));
+  assert.ok(Math.abs(C.rankValue('pace', 1) - .05) < 1e-10);
+  assert.equal(C.rankValue('rhythm', 2), .192);
+});
+
+test('an ability pairing changes an actual strike and marks its effect', () => {
+  const state = C.create(711), pos = C.home - C.W;
+  state.tiles[pos].type = 'tree';
+  state.colonists[1].dead = state.colonists[2].dead = true;
+  Object.assign(state.colonists[0], { pos:C.home, perks:['axeCrit'], task:{ job:'wood', pos, path:[], work:0 } });
+  state.rng = 44;
+  state.pause = false;
+  const linked = structuredClone(state);
+  linked.colonists[0].perks.push('doubleStrike');
+  for (const s of [state, linked]) C.advance(s, C.emptyMeta());
+  assert.equal(C.takeEffects(state).some(event => event.perk === 'axeCrit'), false);
+  assert.ok(C.takeEffects(linked).some(event => event.perk === 'axeCrit' && event.linked && event.kind === 'crit'));
+  assert.equal(state.tiles[pos].type, 'tree');
+  assert.equal(linked.tiles[pos].type, 'stump');
 });
 
 test('skill offers have three distinct choices even with a saturated perk pool', () => {
@@ -3982,6 +4414,78 @@ test('workstation footprints reserve, save and dismantle all three cells as one 
   until(state, meta, s => !s.tiles[anchor].order);
   assert.ok(cells.every(pos => state.tiles[pos].type === 'grass' && state.tiles[pos].partOf === undefined));
   assert.equal(state.stock.wood, wood - 3);
+});
+
+test('four independent equipment orders use physical items and keep their slots on reload', () => {
+  const meta = C.emptyMeta(), s = C.create(711, meta), worker = s.colonists[0];
+  const kit = { head:'strawHat', torso:'barkVest', legs:'bastBoots', weapon:'staff' };
+  const origin = C.home;
+  for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) s.tiles[origin + y*C.W + x] = { type:'grass' };
+  Object.assign(worker, { from:origin, pos:origin });
+  for (const other of s.colonists.slice(1)) other.dead = true;
+  s.animals = [];
+  s.stacks = [];
+  s.piles = Object.values(kit).map((kind, i) => ({ key:'gear-'+kind, pos:origin-1+i, amount:1 }));
+  s.threats.next = s.incidents.next = 10000;
+  for (const kind of Object.values(kit)) assert.ok(C.setEquipmentOrder(s, worker.id, kind));
+  assert.equal(C.setEquipmentOrder(s, worker.id, 'greaves', 'head'), false);
+  assert.ok(C.setEquipmentOrder(s, worker.id, null, 'head'));
+  assert.equal(worker.gearOrder, 'staff');
+  assert.ok(C.setEquipmentOrder(s, worker.id, kit.head));
+  s.pause = false;
+  until(s, meta, () => Object.entries(kit).every(([slot, kind]) => C.equipped(worker, slot) === kind), 45);
+  const loaded = Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(loaded);
+  const c = loaded.colonists[0];
+  for (const [slot, kind] of Object.entries(kit)) {
+    assert.equal(C.equipped(c, slot), kind);
+    assert.equal(C.gearStatus(loaded, c, slot), null);
+    assert.equal(loaded.piles.find(item => item.key === 'gear-'+kind), undefined);
+  }
+  assert.ok(C.unequip(loaded, c.id, 'torso'));
+  assert.equal(c.gear, kit.weapon);
+  assert.equal(C.equipped(c, 'head'), kit.head);
+  assert.equal(C.equipped(c, 'torso'), undefined);
+  assert.ok(loaded.piles.some(item => item.key === 'gear-barkVest' && item.amount === 1));
+  assert.equal(C.unequip(loaded, c.id, 'torso'), false);
+});
+
+test('fighters take different sides of an enemy or queue in single file at a bottleneck', () => {
+  for (const narrow of [false, true]) {
+    const meta = C.emptyMeta(), s = C.create(711, meta), target = C.home + 4;
+    for (let y = -3; y <= 3; y++) for (let x = -5; x <= 6; x++) {
+      s.tiles[C.home + y*C.W + x] = { type:narrow && (y || x === -5 || x === 6) ? 'wall' : 'grass' };
+    }
+    const enemy = { id:501, kind:'wolf', pos:target, from:target, origin:target, hp:500, staggerUntil:100, readyAt:100 };
+    s.animals = [enemy];
+    s.threats.next = s.incidents.next = 10000;
+    s.colonists.forEach((c,i) => Object.assign(c, { pos:C.home-i, from:C.home-i, drafted:true }));
+    const ids = s.colonists.map(c => c.id);
+    assert.equal(C.orderAttack(s, ids, enemy.id), ids.length);
+    s.pause = false;
+    for (let i=0; i<15; i++) {
+      assert.ok(C.advance(s, meta));
+      const cells = [...s.colonists, enemy].map(actor => actor.pos);
+      assert.equal(new Set(cells).size, cells.length, JSON.stringify(cells));
+    }
+    const frontline = s.colonists.filter(c => C.distance(c.pos, target) === 1);
+    assert.equal(frontline.length, narrow ? 1 : ids.length);
+    assert.ok(enemy.hp < 500);
+  }
+});
+
+test('a group preview matches movement orders without modifying tasks, including appended waypoints', () => {
+  const state = C.create(711), ids = state.colonists.map(c => c.id);
+  for (let y=-3; y<=3; y++) for (let x=-4; x<=7; x++) state.tiles[C.home+y*C.W+x]={type:'grass'};
+  for (const append of [false,true]) {
+    const to = C.home + (append ? 6 : 3);
+    const before = structuredClone(state.colonists);
+    const preview = C.planMoveGroup(state, ids, to, append);
+    assert.deepEqual(state.colonists, before);
+    assert.equal(new Set(preview.map(item => item.end)).size, ids.length);
+    assert.equal(C.orderMoveGroup(state, ids, to, append), ids.length);
+    for (const { person, end } of preview) assert.equal(person.task.pos, end);
+  }
 });
 
 test('gear orders craft physical items, survive a reload and reuse gear after a swap', () => {
@@ -5569,10 +6073,11 @@ test('a direct attack survives the transition into retreat and ends when the tar
   assert.equal(enemy.hp, 1);
 });
 
-test('retreat alone never triggers combat, and waiting attackers and passive animals remain protected', () => {
+test('waiting and passive animals accept an explicit attack but retreat alone never triggers combat', () => {
   const { state, meta, fighter, enemy } = retreatFixture();
   enemy.behavior = 'waiting';
-  assert.equal(C.orderAttack(state, [fighter.id], enemy.id), 0);
+  assert.equal(C.orderAttack(state, [fighter.id], enemy.id), 1);
+  assert.ok(C.colonyCommand(state, -1, {kind:'stopAttack', people:[fighter.id]}));
   enemy.behavior = 'withdrawing';
   enemy.pos = enemy.from = C.home + 1;
   enemy.origin = C.home + 2;
@@ -5581,7 +6086,115 @@ test('retreat alone never triggers combat, and waiting attackers and passive ani
   assert.equal(enemy.hp, 1);
   assert.equal(fighter.defense, undefined);
   Object.assign(enemy, { threat: false, kind: 'deer' });
-  assert.equal(C.orderAttack(state, [fighter.id], enemy.id), 0);
+  assert.equal(C.orderAttack(state, [fighter.id], enemy.id), 1);
+});
+
+function directOrderCamp() {
+  const s = C.create(711, undefined, {colonyCount:2, scenario:'pioneers'});
+  const [other] = s.valley.groups;
+  other.autoColony = false;
+  s.animals = []; s.piles = []; s.stacks = [];
+  s.pause = false;
+  for (const seat of C.colonies(s)) seat.incidents.next = seat.threats.next = 1e5;
+  for (let y=-4;y<=4;y++) for (let x=-5;x<=5;x++) s.tiles[C.home+x+y*C.W] = {type:'grass',variant:0};
+  const [a,b] = s.colonists;
+  a.pos = a.from = C.home;
+  b.pos = b.from = C.home + C.W + 1;
+  const visitor = other.members[0];
+  visitor.pos = visitor.from = C.home + 1;
+  const order = {kind:'attack',people:[a.id,b.id],targetType:'person',target:visitor.id};
+  return {s,a,b,other,visitor,order};
+}
+
+test('a group can attack a visitor without drafting, lowering relations once and resuming after reload', () => {
+  const {s,a,b,other,visitor,order} = directOrderCamp(), before = other.reputation;
+  const rabbit = {id:visitor.id,kind:'rabbit',pos:C.home-3,from:C.home-3,origin:C.home-3};
+  s.animals.push(rabbit);
+  assert.ok(C.colonyCommand(s,-1,order));
+  assert.equal(other.reputation,before-C.attackReputation);
+  assert.equal(C.colonyCommand(s,-1,order),false);
+  for (const c of [a,b]) {
+    assert.equal(c.drafted,undefined);
+    assert.equal(c.task.settler,visitor.id);
+    assert.equal(c.task.animal,undefined);
+  }
+  const saved = C.unpackState(JSON.parse(JSON.stringify(C.packState(s))));
+  C.expandSave(saved);
+  const group = saved.valley.groups[0], resident = group.members[0];
+  for (let i=0;i<5;i++) assert.ok(C.advance(saved,C.emptyMeta()));
+  assert.ok(resident.hp < visitor.hp);
+  assert.equal(group.reputation,before-C.attackReputation);
+  assert.equal(saved.animals[0].hp,undefined);
+  assert.ok(C.colonyCommand(saved,-1,{kind:'stopAttack',people:[a.id,b.id]}));
+  assert.ok(saved.colonists.every(c => c.task?.job !== 'engage' && !c.defense && c.combatFocus === undefined));
+});
+
+test('a meal break does not silently replace a direct attack and moving cancels it', () => {
+  const {s,a,visitor,order} = directOrderCamp();
+  s.tick = 15;
+  s.piles.push({pos:C.home-3, key:'meal', amount:4});
+  assert.ok(C.colonyCommand(s,-1,{...order,people:[a.id]}));
+  assert.ok(C.advance(s,C.emptyMeta()));
+  assert.equal(a.task?.job,'engage');
+  assert.equal(a.task.settler,visitor.id);
+  assert.ok(C.orderMove(s,a.id,C.home-C.W));
+  assert.equal(a.task.job,'move');
+  assert.equal(a.combatFocus,undefined);
+  assert.equal(a.defense,undefined);
+});
+
+test('a direct attack from another settlement applies the same penalty to the correct relationship', () => {
+  const {s,a,visitor,other,order} = directOrderCamp(), before = other.reputation;
+  assert.ok(C.colonyCommand(s,other.id,{...order,people:[visitor.id],target:a.id}));
+  assert.equal(visitor.task.settler,a.id);
+  assert.equal(other.reputation,before-C.attackReputation);
+  assert.ok(C.colonyCommand(s,other.id,{kind:'stopAttack',people:[visitor.id]}));
+  assert.equal(visitor.task,null);
+});
+
+test('self, hidden, absent and unreachable targets do not cost reputation or interrupt work', () => {
+  const {s,a,visitor,other,order} = directOrderCamp(), before = other.reputation;
+  order.people = [a.id];
+  assert.equal(C.colonyCommand(s,-1,{...order,target:a.id}),false);
+  assert.equal(C.colonyCommand(s,-1,{...order,target:-999}),false);
+  visitor.pos = C.home+4;
+  for (const delta of [1,-1,C.W,-C.W]) s.tiles[visitor.pos+delta].type = 'wall';
+  assert.equal(C.colonyCommand(s,-1,order),false);
+  s.visionEnabled = true;
+  visitor.pos = visitor.from = C.home+20;
+  assert.equal(C.colonyCommand(s,-1,order),false);
+  assert.equal(other.reputation,before);
+  assert.ok(!a.task);
+});
+
+test('a direct order can hit a camp member, stop on incapacitation and never change foreign relations', () => {
+  const {s,a,b,visitor,other,order} = directOrderCamp(), before = other.reputation;
+  visitor.pos = visitor.from = C.home+5;
+  b.pos = b.from = C.home+1;
+  b.hp = 25;
+  assert.ok(C.colonyCommand(s,-1,{...order,target:b.id}));
+  assert.ok(!b.task);
+  for (let i=0;i<4 && !b.casualty;i++) assert.ok(C.advance(s,C.emptyMeta()));
+  assert.equal(b.casualty?.attacker,'settler');
+  assert.ok(!b.dead && b.hp > 0);
+  assert.equal(a.combatFocus,undefined);
+  assert.notEqual(a.task?.job,'engage');
+  assert.equal(other.reputation,before);
+});
+
+test('a direct attack on wildlife or livestock produces the right carcass once and does not target other animals', () => {
+  for (const [kind,domestic] of [['rabbit',false],['deer',false],['boar',false],['goat',true]]) {
+    const {s,a,b,visitor} = directOrderCamp();
+    b.pos = b.from = C.home+4;
+    visitor.pos = visitor.from = C.home+5;
+    const animal = {id:86,kind,domestic,hp:1,pos:C.home+1,from:C.home+1,origin:C.home+1};
+    s.animals.push(animal);
+    assert.ok(C.orderAttack(s,[a.id],animal.id));
+    for (let i=0;i<9 && a.task?.job === 'engage';i++) assert.ok(C.advance(s,C.emptyMeta()));
+    assert.equal(s.piles.filter(item=>item.key==='carcass-'+kind).length,1,kind);
+    assert.equal(a.combatFocus,undefined);
+    assert.ok(!s.animals.includes(animal) || animal.returnAt > s.tick);
+  }
 });
 
 test('drafted settlers follow saved waypoints and resume work when released', () => {

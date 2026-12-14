@@ -4,11 +4,20 @@
   "private": true,
   "scripts": {
     "start": "node preview.cjs",
+    "server": "node preview.cjs --lan",
+    "test:multiplayer": "node --test tests/multiplayer.test.cjs",
+    "test:multiplayer:mobile": "node --test tests/multiplayer.mobile.test.cjs",
+    "test:multiplayer:load": "node tests/multiplayer.load.cjs",
     "iphone": "node preview.cjs --lan",
-    "test": "node --test tests/sim.test.cjs",
-    "test:mobile": "node --test tests/mobile.test.cjs"
+    "test": "node --test tests/sim.test.cjs tests/civilization.test.cjs tests/climate.test.cjs tests/care.test.cjs",
+    "test:mobile": "node --test tests/mobile.test.cjs",
+    "test:population": "node tests/population.cjs",
+    "test:development": "node tests/development.cjs"
   },
   "devDependencies": {
     "playwright": "1.62.1"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
   }
 }
