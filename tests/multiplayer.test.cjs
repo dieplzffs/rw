@@ -138,7 +138,45 @@ test('две симуляции, приватный обзор, серверны
   assert.equal(state.changed.camp, away.changed.camp);
   assert.equal(state.changed.focus, 'wood');
   assert.equal(state.changed.speed, 6);
-  assert.equal(await back.command('clock', [true, 1]), true);
+  assert.equal(await back.command('clock', [true, 1]), false);
+});
+
+test('гость ходит при активном хосте, но не получает часы после его отключения', async t => {
+  const {connect} = await serve(t);
+  const [host,guest] = await Promise.all([connect(),connect()]);
+  host.send('create',{name:'Свет'});
+  const {room:{code},token} = await host.read('joined');
+  guest.send('join',{code,name:'Мята'});
+  await guest.read('joined');
+  guest.send('ready',{ready:true});
+  await host.read('room',m=>m.room.canStart);
+  host.send('start');
+  await host.read('frame');
+  const start = await guest.read('frame');
+  const [worker] = start.changed.colonists;
+  const target = start.changed.camp;
+  assert.equal(worker.pos+1,target);
+  assert.ok(await host.command('clock',[true,6]));
+  await guest.read('frame',m=>m.changed.pause===true);
+  assert.ok(await guest.command('orderMoveGroup',[[worker.id],target]));
+  await guest.read('frame',m=>m.residents?.some(([i,c])=>i===0 && c.task?.job==='move'));
+  assert.ok(await host.command('clock',[false,6]));
+  const walk = guest.read('frame',m=>m.residents?.some(([i,c])=>i===0 && c.pos===target));
+  // Repeated hotkeys must not postpone an already scheduled world tick.
+  let seq=100;
+  const timer = setInterval(()=>host.send('command',{method:'clock',args:[false,6],seq:++seq}),120);
+  let step;
+  try { step = await walk; } finally { clearInterval(timer); }
+  await host.read('frame',m=>m.tick===step.tick);
+  host.ws.close();
+  await guest.read('room',m=>m.room.phase==='playing' && !m.room.slots[0].connected);
+  assert.equal(await guest.command('clock',[true,1],0),false);
+  await guest.read('frame',m=>m.tick>step.tick);
+  const back=await connect();
+  back.send('resume',{code,token});
+  await back.read('frame');
+  assert.ok(await back.command('clock',[true,3]));
+  await guest.read('frame',m=>m.changed.pause===true && m.changed.speed===3);
 });
 
 test('шесть мест, закрытие лобби и повторный вход без второго владельца', async t => {
@@ -247,6 +285,123 @@ test('гость управляет своей сетью, а сводка не 
   const frame = project(world, guest, memory, initial.previous).frame;
   assert.equal(frame.changed.networkPower.fuelMode,'off');
   assert.equal(frame.changed.networkPower.charge,4);
+});
+
+test('гость управляет очагом и проветриванием своего лагеря, дрова берутся у владельца', () => {
+  const C = require('../Colony/Web/sim.js').forMap(3);
+  const { execute } = require('../server/commands.cjs');
+  const world = C.create(1537, undefined, { scenario:'pioneers', colonySlots:['bot'] });
+  const guest = world.valley.groups[0], pos = C.campPosition(guest), door = pos + 2*C.W;
+  world.multiplayer = true;
+  world.visionEnabled = true;
+  guest.colonists[0].pos = guest.colonists[0].from = pos+C.W;
+  world.colonists[0].pos = world.colonists[0].from = pos+1;
+  world.pause = guest.autoColony = false;
+  world.weather = 'cold';
+  world.tick = 10;
+  guest.stock.wood = 3;
+  const hostWood = world.stock.wood;
+  for (let y=-3; y<=3; y++) for (let x=-3; x<=3; x++) {
+    const rim = Math.max(Math.abs(x),Math.abs(y)) === 2;
+    const cell = pos+x+y*C.W;
+    const type = cell===pos ? 'hearth' : cell===door ? 'door' : rim ? 'wall' : 'grass';
+    world.tiles[cell] = {type,variant:0,colony:C.colonyId(guest)};
+  }
+  for (const [cell,mode] of [[pos,'high'],[door,'night']]) {
+    const command = [{kind:'roomClimate',pos:cell,mode}];
+    assert.equal(execute(world,world,'colonyCommand',command),false);
+    assert.ok(execute(world,guest,'colonyCommand',command));
+  }
+  assert.ok(C.advance(world,C.emptyMeta()));
+  assert.equal(world.tiles[pos].burning,true);
+  assert.equal(guest.stock.wood,2);
+  assert.equal(world.stock.wood,hostWood);
+});
+
+test('только свой лагерь меняет койки и судьбу пленных, доверие к пастуху видно его игроку', () => {
+  const C = require('../Colony/Web/sim.js').forMap(3);
+  const { execute } = require('../server/commands.cjs');
+  const { project } = require('../server/projection.cjs');
+  const w = C.create(1537, undefined, {scenario:'pioneers',colonySlots:['bot']});
+  const guest = w.valley.groups[0], camp = C.campPosition(guest);
+  w.visionEnabled = w.multiplayer = true;
+  guest.autoColony = false;
+  const keeper = guest.colonists[0], other = w.colonists[0];
+  keeper.pos = keeper.from = camp;
+  other.pos = other.from = camp-1;
+  C.setWorkPriority(guest,keeper.id,'tame',1);
+  w.tiles[camp+1]={type:'bed',colony:C.colonyId(guest),variant:0};
+  const change = [{kind:'bedUse',field:'forPrisoners',pos:camp+1,value:true}];
+  assert.equal(execute(w,w,'colonyCommand',change),false);
+  assert.ok(execute(w,guest,'colonyCommand',change));
+  assert.ok(C.bedUse(guest,camp+1).forPrisoners);
+  w.animals=[{id:100,kind:'goat',pos:camp+2,origin:camp+2,from:camp+2,trust:{[other.id]:20,[keeper.id]:78}}];
+  assert.equal(execute(w,guest,'orderAnimal',[100,'watch',other.id]),false);
+  assert.ok(execute(w,guest,'orderAnimal',[100,'watch',keeper.id]));
+  const seen = seat => project(w,seat,new Map()).frame.changed.animals[0];
+  assert.deepEqual(seen(guest).trust,{[keeper.id]:78});
+  assert.equal(seen(guest).preferred,keeper.id);
+  assert.deepEqual(seen(w).trust,{[other.id]:20});
+  assert.equal(seen(w).preferred,undefined);
+  const person=w.colonists.pop();
+  person.hp=24;
+  guest.valley.prisoners.push({person,faction:-1,pos:camp,since:w.tick,status:'captive'});
+  assert.equal(execute(w,w,'prisonerAction',[person.id,'forced']),false);
+  assert.ok(execute(w,guest,'prisonerAction',[person.id,'forced']));
+  assert.ok(execute(w,guest,'prisonerAction',[person.id,'cancelForced']));
+});
+
+test('гость видит свободное место и свои материалы в очереди и отмечает лежанку только у себя', () => {
+  const C = require('../Colony/Web/sim.js').forMap(3);
+  const { execute } = require('../server/commands.cjs');
+  const { project } = require('../server/projection.cjs');
+  const world = C.create(1537, undefined, { scenario:'pioneers', colonySlots:['bot'] });
+  const guest = world.valley.groups[0], camp = C.campPosition(guest), right = camp+4;
+  const owner = C.colonyId(guest);
+  world.visionEnabled = world.multiplayer = true;
+  guest.autoColony = false;
+  guest.colonists[0].pos = guest.colonists[0].from = camp;
+  guest.stacks = []; guest.piles = []; guest.stock.wood = 0;
+  world.roofs = { [right]:true, [right-1]:true };
+  for (const pos of [right,right-1]) world.tiles[pos] = { type:'grass', variant:0, colony:owner };
+  world.tiles[camp-3] = { type:'grass', variant:0, colony:owner, order:'door' };
+  const frame = project(world,guest,new Map()).frame;
+  const local = { ...frame.changed, tiles:Array.from({length:C.W*C.H},()=>({type:'grass',variant:0})) };
+  for (const [pos,tile] of frame.tiles) local.tiles[pos] = tile;
+  C.prepareFactions(local);
+  const spot = C.housingStatus(local).space;
+  assert.deepEqual(spot,{pos:right,rotation:1});
+  assert.equal(C.constructionQueue(local,true).find(row=>row.pos===camp-3).blocked,'shortage');
+  assert.equal(C.constructionQueue(world,true).some(row=>row.pos===camp-3),false);
+  const order = [spot.pos, 'sleepSpot', spot.rotation];
+  assert.equal(execute(world,world,'setOrder',order),false);
+  assert.ok(execute(world,guest,'setOrder',order));
+  assert.equal(C.shelters(guest),1);
+  assert.equal(C.shelters(world),0);
+});
+
+test('ручная стройка в комнате проверяет владельца, видимость и срыв, будит выбранного работника', () => {
+  const C = require('../Colony/Web/sim.js').forMap(3);
+  const { execute } = require('../server/commands.cjs');
+  const world = C.create(1537, undefined, { scenario:'pioneers', colonySlots:['bot'] });
+  const seat = world.valley.groups[0], [worker] = seat.colonists;
+  const pos = C.campPosition(seat)+1;
+  world.visionEnabled = world.multiplayer = true;
+  seat.autoColony=false;
+  seat.stock.wood=10;
+  world.tiles[pos]={type:'grass',variant:0,order:'roof',colony:C.colonyId(seat)};
+  worker.pos=worker.from=pos-1;
+  worker.work={build:0};
+  worker.energy=0;
+  const issue=(id,cell=pos)=>execute(world,seat,'orderConstruction',[[id],cell,'roof']);
+  worker.task={job:'leisure',kind:'restless',path:[],pos:worker.pos};
+  assert.equal(issue(worker.id),false);
+  worker.task={job:'rest',path:[],pos:worker.pos};
+  assert.equal(issue(world.colonists[0].id),false);
+  assert.equal(issue(worker.id,0),false);
+  assert.ok(issue(worker.id));
+  assert.equal(worker.task.project,'roof');
+  assert.equal(worker.task.manual,true);
 });
 
 test('перенос, лечение и захват на сервере проверяют исполнителя, состояние цели и видимость', () => {

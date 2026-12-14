@@ -50,7 +50,7 @@
       $('ticket').scrollIntoView({ block: 'nearest' });
     }
     const online = () => socket?.readyState === WebSocket.OPEN;
-    const clockOwner = () => index === room?.slots.findIndex(s => s?.connected);
+    const clockOwner = () => index === 0;
     const send = (type, data) => {
       if (!online()) { error('Соединение прервано. Ожидаем сервер…'); return false; }
       socket.send(JSON.stringify({ type, ...data }));
@@ -183,12 +183,13 @@
         }
         $('slots').append(row);
       }
-      const controller = room.slots.find(s => s?.connected);
+      const controller = room.slots[0];
       $('hint').textContent = lobby ?
         (room.canStart ? 'Все в сборе. Хозяин может начать игру.' :
           host ? 'Пригласите друзей или добавьте бота. Для старта нужны двое и готовность всех игроков.' :
             'У каждого участника свой лагерь. Подтвердите готовность к старту.') :
-        'Временем управляет ' + (controller?.name ?? 'хозяин') + '. Пустая долина сохраняется и ждёт возвращения игроков.';
+        'Паузу и скорость меняет только хозяин · ' + controller.name +
+          (controller.connected ? '. Каждый управляет своим лагерем.' : '. Хозяин вне сети. Настройки времени сохраняются.');
       if (final) $('hint').textContent = final.reason === 'technology' ?
         'Ведущий может продолжить эту партию в свободном режиме. Победа сохранится.' :
         'Мир сохранён. Можно осмотреть карту или выйти из комнаты.';

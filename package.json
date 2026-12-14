@@ -9,7 +9,10 @@
     "test:multiplayer:mobile": "node --test tests/multiplayer.mobile.test.cjs",
     "test:multiplayer:load": "node tests/multiplayer.load.cjs",
     "iphone": "node preview.cjs --lan",
-    "test": "node --test tests/sim.test.cjs tests/civilization.test.cjs tests/climate.test.cjs tests/care.test.cjs",
+    "test": "node --test tests/sim.test.cjs tests/civilization.test.cjs tests/climate.test.cjs tests/care.test.cjs tests/life.test.cjs tests/tutorial.test.cjs tests/combat.test.cjs tests/roofs.test.cjs tests/housing.test.cjs",
+    "test:roofs": "node --test tests/roofs.test.cjs tests/roofs.mobile.test.cjs",
+    "test:combat": "node --test tests/combat.test.cjs tests/combat.mobile.test.cjs",
+    "test:tutorial": "node --test tests/tutorial.test.cjs tests/tutorial.mobile.test.cjs",
     "test:mobile": "node --test tests/mobile.test.cjs",
     "test:population": "node tests/population.cjs",
     "test:development": "node tests/development.cjs"

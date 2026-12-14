@@ -24,7 +24,7 @@ const direct = {
   setMealPolicy: 'tile', setOrder: 'tile', setRaidShelter: 'optionalTile', setRecovery: 'person',
   setSmelt: 'tile', startSettlement: 'none', unequip: 'person', queueReinstall: 'tile'
 };
-const methods = [...Object.keys(direct), 'editZone', 'factionAction', 'orderFieldWork', 'orderMoveGroup',
+const methods = [...Object.keys(direct), 'editZone', 'factionAction', 'orderFieldWork', 'orderConstruction', 'orderMoveGroup',
   'pick', 'queuePlacement', 'redraw', 'setStockpileRules', 'chooseEvent'];
 
 function execute(world, seat, method, args, host) {
@@ -74,7 +74,8 @@ function execute(world, seat, method, args, host) {
       const zone = { type: b.type, id: b.id };
       return C.zoneCells(seat, zone).length && C.editZone(seat, a, zone, c);
     }
-    case 'orderFieldWork': return list(a, own) && tile(b) && scalar(c) && C.orderFieldWork(seat, a, b, c);
+    case 'orderConstruction': return list(a, own) && tile(b) && seen(b) && scalar(c) && C.orderConstruction(seat,a,b,c);
+    case 'orderFieldWork': return list(a, own) && tile(b) && seen(b) && scalar(c) && C.orderFieldWork(seat, a, b, c);
     case 'orderMoveGroup': return list(a, own) && position(b) && C.orderMoveGroup(seat, a, b, !!c);
     case 'queuePlacement': return cells(a) && scalar(b) && scalar(c) && C.queuePlacement(seat, a, b, c);
     case 'setStockpileRules': return tile(a) && (scalar(b) || list(b, scalar)) && scalar(c) && C.setStockpileRules(seat, a, b, c);

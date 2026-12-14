@@ -13,19 +13,33 @@ for (const seed of seeds) {
   C.setAutoColony(world, true);
   world.visionEnabled = true;
   world.pause = false;
-  const records = C.colonies(world).map(seat => ({ seat, stages:[], learners:new Set(), winter:new Set() }));
+  const records = C.colonies(world).map(seat => ({ seat, stages:[], learners:new Set(), winter:new Set(),
+    housing:{ samples:0, shortageDays:0, worstShortage:0, freeSiteDays:0, accessDays:0, supplyDays:0 } }));
   assert.equal(records.length, camps);
   for (let i=0; i<days*C.DAY && !world.result; i++) {
     assert.ok(C.advance(world,meta), 'Simulation stopped at ' + world.tick);
     C.takeEffects(world);
-    for (const { seat, stages, learners, winter } of records) {
+    for (const { seat, stages, learners, winter, housing } of records) {
       const crew = C.living(seat);
       if (seat.disbanded || !crew.length) continue;
+      if (world.tick % C.DAY === 0) {
+        const status = C.housingStatus(seat);
+        const builds = C.constructionQueue(seat,true).filter(site =>
+          C.walls.includes(site.type) || ['door','bed','sleepSpot','roof','mend','hut'].includes(site.type));
+        housing.samples++;
+        if (status.missing) housing.shortageDays++;
+        housing.worstShortage = Math.max(housing.worstShortage, status.missing);
+        if (status.space) housing.freeSiteDays++;
+        if (status.inaccessible.length || builds.some(site => site.blocked === 'access')) housing.accessDays++;
+        if (builds.some(site => ['haul','shortage','supply'].includes(site.blocked))) housing.supplyDays++;
+      }
       if (process.env.AMBER_TRACE && world.tick % (C.DAY/2) === 1 && C.colonyId(seat) === Number(process.env.AMBER_CAMP ?? -1)) {
         const report = C.settlementReport(seat);
         console.error(JSON.stringify({ tick:world.tick, day:C.day(world), weather:world.weather, goal:seat.plan?.goal,
           food:seat.stock.food, loose:report.foodLoose, fields:report.fields, wood:seat.stock.wood,
-          beds:report.beds, queued:report.bedsQueued, active:seat.research?.active, threat:seat.threats.active?.kind,
+          beds:report.beds, demand:report.bedDemand, queued:report.bedsQueued, coveredQueued:report.coveredQueued,
+          housing:C.housingStatus(seat,report), blocked:C.constructionQueue(seat,true).filter(site=>site.blocked),
+          active:seat.research?.active, threat:seat.threats.active?.kind,
           residents:crew.map(c => ({ id:c.id, job:c.job, task:c.task?.job, hp:Math.round(c.hp),
             hunger:Math.round(c.hunger), mood:Math.round(c.mood) })) }));
       }
@@ -37,14 +51,14 @@ for (const seed of seeds) {
       }
     }
   }
-  for (const { seat, stages, learners, winter } of records) {
+  for (const { seat, stages, learners, winter, housing } of records) {
     const report = C.settlementReport(seat);
     const missing = Object.keys(C.technologies).map(topic => C.researchStatus(seat,topic))
       .filter(project => !project.completed && !project.missing.length).map(project => project.shortage[0]).filter(Boolean);
     console.log(JSON.stringify({ seed, camp:C.colonyId(seat), days:+(world.tick/C.DAY).toFixed(1), alive:C.living(seat).length,
       losses:seat.colonists.filter(c=>c.dead).map(c=>C.settlerDeath(seat,c)?.causes),
       learners:learners.size, survivedWinter:winter.size, children:seat.children?.length ?? 0,
-      beds:report.beds, bedsQueued:report.bedsQueued, foodDays:report.foodDays == null ? null : +report.foodDays.toFixed(1), wood:seat.stock.wood,
+      beds:report.beds, bedsQueued:report.bedsQueued, housing, foodDays:report.foodDays == null ? null : +report.foodDays.toFixed(1), wood:seat.stock.wood,
       projects:seat.research?.completed ?? [], active:seat.research?.active, missing:[...new Set(missing)], stages,
       facilities:['researchBench','smelter','stonecutter','generator','battery','powerStation'].filter(type=>C.buildings(seat,type))
     }));

@@ -30,6 +30,7 @@ function fixture(type = 'heater', mapVersion = 1, colonyCount = 1) {
   return { s:reload(s), W, pos };
 }
 const adjust = (s, pos, values, issuer = -1) => C.colonyCommand(s, issuer, { kind:'thermostat', pos, ...values });
+const configure = (s,pos,mode,issuer = -1) => C.colonyCommand(s,issuer,{kind:'roomClimate',pos,mode});
 function step(s, n = 1) {
   const meta = C.emptyMeta();
   for (let i=0; i<n; i++) assert.ok(C.advance(s, meta));
@@ -83,6 +84,121 @@ for (const mapVersion of [1,3]) test('room heat, power reservations and a thermo
   step(saved);
   assert.ok(C.temperatureAt(saved, pos+1) < 18 && C.temperatureAt(saved, pos+1) > 10);
   assert.equal(saved.grid.charge, 5);
+});
+
+test('a primitive builder can install a hearth and move the remaining fuel without research', () => {
+  const {s,pos} = fixture('grass');
+  s.eraProgression = true;
+  s.research.completed = [];
+  s.stock.stone = 2;
+  assert.ok(C.buildRestriction(s,'stove'));
+  assert.equal(C.buildRestriction(s,'hearth'),'');
+  assert.ok(C.setOrder(s,pos,'hearth'));
+  const worker = s.colonists[0];
+  worker.job = 'build';
+  worker.pos = worker.from = pos-1;
+  C.setDraft(s,worker.id,false);
+  for (let i=0;i<30 && s.tiles[pos].type !== 'hearth';i++) step(s);
+  assert.equal(s.tiles[pos].type,'hearth');
+  assert.equal(s.stock.stone,0);
+  C.setDraft(s,worker.id,true);
+  step(s);
+  assert.ok(C.isLit(s.tiles[pos]));
+  assert.ok(configure(s,pos,'off'));
+  const fuel = s.tiles[pos].fuel;
+  assert.ok(fuel > 0);
+  assert.ok(C.queueReinstall(s,pos,pos+1,0));
+  C.setDraft(s,worker.id,false);
+  for (let i=0;i<30 && s.tiles[pos+1].type !== 'hearth';i++) step(s);
+  assert.equal(s.tiles[pos].fuel,undefined);
+  assert.equal(s.tiles[pos+1].fireMode,'off');
+  assert.equal(s.tiles[pos+1].fuel,fuel);
+});
+
+test('a strong fire warms the same winter room faster and costs more wood', () => {
+  const {s,pos} = fixture('hearth');
+  s.tick = 30;
+  s.research.completed = [];
+  const off = reload(s), high = reload(s);
+  assert.equal(configure(s,pos,'open'),false);
+  assert.ok(configure(off,pos,'off'));
+  assert.ok(configure(high,pos,'high'));
+  for (const world of [off,s,high]) step(world,16);
+  assert.ok(C.temperatureAt(off,pos) < 0);
+  assert.ok(C.temperatureAt(s,pos) >= 8 && C.temperatureAt(s,pos) < 13);
+  assert.equal(C.temperatureAt(high,pos),18);
+  assert.deepEqual([off,s,high].map(w=>w.stock.wood),[5,3,2]);
+  assert.equal(C.shelterAt(s,pos),'heated');
+  const restored = reload(high);
+  assert.deepEqual(C.roomClimateControl(restored,pos),C.roomClimateControl(high,pos));
+  assert.ok(configure(restored,pos,'off'));
+  step(restored,3);
+  assert.equal(restored.tiles[pos].fuel,high.tiles[pos].fuel);
+  assert.ok(C.temperatureAt(restored,pos) < 18);
+});
+
+test('roof holes, wood reservations and later improvements also apply to solid fuel', () => {
+  const {s,pos,W} = fixture('stove');
+  s.tiles[pos].fuel = 0;
+  s.stock.wood = 1;
+  s.colonists[0].task = {job:'deliver',pos:pos+W,path:[pos+2*W,pos+W],input:{key:'wood',amount:1,virtual:true}};
+  assert.match(C.roomClimateControl(s,pos).reason,/Нет свободных дров/);
+  step(s);
+  assert.equal(s.stock.wood,1);
+  s.colonists[0].task = null;
+  s.roofs = {[pos-W]:false};
+  step(s);
+  assert.equal(s.stock.wood,1);
+  assert.match(C.roomClimateControl(s,pos).reason,/крышу/);
+  delete s.roofs;
+  const advanced = reload(s);
+  advanced.research.completed.push('ironwork','steam');
+  // Two connected floor areas put the brazier below its per-tick cap.
+  for (const world of [s,advanced]) {
+    for (let y=-2;y<=2;y++) for (let x=2;x<=4;x++) {
+      world.tiles[pos+x+y*W] = {type: x===4 || Math.abs(y)===2 ? 'wall':'grass',variant:0};
+    }
+    step(world);
+    assert.equal(world.stock.wood,0);
+  }
+  assert.equal(s.tiles[pos].fuel,10);
+  assert.equal(advanced.tiles[pos].fuel,14);
+  assert.ok(C.temperatureAt(advanced,pos) > C.temperatureAt(s,pos));
+});
+
+test('night ventilation and masonry buffer heat without power or opening the door to traffic', () => {
+  const {s,pos,W} = fixture('grass');
+  s.tick = 17*C.DAY + 23;
+  s.weather = 'heat';
+  s.research.completed = [];
+  const door = pos+2*W;
+  const open = reload(s), night = reload(s);
+  assert.equal(configure(s,door,'high'),false);
+  assert.ok(configure(open,door,'open'));
+  assert.ok(configure(night,door,'night'));
+  const stone = reload(night), shutters = reload(night);
+  shutters.research.completed.push('guilds');
+  for (const cell of C.temperatureSurvey(stone).roomAt(pos).cells) stone.tiles[cell].type = 'stoneFloor';
+  for (const world of [s,open,night,stone,shutters]) {
+    for (let i=0;i<43;i++) {
+      step(world);
+      assert.ok(C.temperatureAt(world,pos) >= 26);
+    }
+    assert.equal(C.outsideTemperature(world),40);
+    assert.ok(!world.tiles[door].doorOpen);
+    assert.equal(world.stock.wood,5);
+  }
+  assert.ok(C.temperatureAt(open,pos) > C.temperatureAt(s,pos));
+  assert.ok(C.temperatureAt(s,pos) > C.temperatureAt(night,pos) + 1);
+  // An unlit fireplace must not be required for a closed room to retain cool night air.
+  assert.ok(C.temperatureAt(s,pos) < 33);
+  assert.ok(C.temperatureAt(stone,pos) < C.temperatureAt(night,pos));
+  assert.ok(C.temperatureAt(shutters,pos) < C.temperatureAt(night,pos));
+  const restored = reload(night);
+  assert.equal(C.roomClimateControl(restored,door).mode,'night');
+  assert.equal(C.temperatureAt(restored,pos),C.temperatureAt(night,pos));
+  assert.ok(configure(restored,door,'closed'));
+  assert.equal(restored.tiles[door].ventMode,undefined);
 });
 
 test('a cooler protects its room, tired people prefer shade and a hole stops cooling', () => {
@@ -273,6 +389,8 @@ test('an internal door transfers heat between sealed volumes and an empty room r
     s.tiles[right+x+y*W] = {type: x===2 || Math.abs(y)===2 ? 'wall' : 'grass',variant:0};
   }
   s.tiles[door] = {type:'door',variant:0};
+  assert.equal(configure(s,door,'night'),false);
+  assert.equal(C.roomClimateControl(s,door),null);
   const shut = reload(s);
   Object.assign(s.tiles[door], {doorOpen:true,doorHold:true});
   const open = reload(s);

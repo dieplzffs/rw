@@ -42,7 +42,7 @@ const camp = index => camps.find(g => C.colonyId(g) === index - 1);
 const terrain = seats.map((_, i) => new Map(saved?.terrain[i]));
 const viewers = new Map();
 const send = data => parentPort.postMessage(data);
-let timer;
+let timer, dueAt, remaining;
 function snapshot(idle = false, revision) {
   send({ type: 'save', idle, revision, state: JSON.stringify({
     meta, campaign: match.save(), world: Sim.packState(world), terrain: terrain.map(t => [...t])
@@ -59,9 +59,12 @@ function publish(index) {
 function broadcast() {
   for (const index of viewers.keys()) publish(index);
 }
-function schedule(cost = 0) {
+function schedule(started = performance.now()) {
   clearTimeout(timer);
+  dueAt = undefined;
   if (!viewers.size || world.pause || match.status.result) return;
+  dueAt = started + (remaining ?? C.tickDuration(world)) / world.speed;
+  remaining = undefined;
   timer = setTimeout(() => {
     const started = performance.now();
     C.advance(world, meta);
@@ -69,8 +72,8 @@ function schedule(cost = 0) {
     if (match.status.result) snapshot();
     for (const seat of camps) if (!viewers.has(C.colonyId(seat) + 1)) C.takeEffects(seat);
     broadcast();
-    schedule(performance.now() - started);
-  }, Math.max(10, C.tickDuration(world) / world.speed - cost));
+    schedule(started);
+  }, Math.max(10, dueAt - performance.now()));
 }
 const checkpoint = setInterval(() => { if (viewers.size && !match.status.result) snapshot(); }, saveInterval);
 parentPort.on('message', msg => {
@@ -92,7 +95,9 @@ parentPort.on('message', msg => {
     case 'command': {
       if (!viewers.has(index)) return;
       let result = false;
-      const controller = index === Math.min(...viewers.keys());
+      // The room creator owns slot zero even during reconnects and device transfers.
+      const controller = index === 0;
+      const { pause, speed } = world;
       const before = match.status.result;
       try {
         if (msg.method === 'extend') result = match.extend(controller);
@@ -101,9 +106,14 @@ parentPort.on('message', msg => {
       } catch (error) { console.error('Rejected command', error.message); }
       if (result) {
         match.update();
+        const clockChanged = pause !== world.pause || speed !== world.speed;
+        if (clockChanged || before !== match.status.result) {
+          // A clock command must not restart a partly elapsed tick for every player.
+          if (dueAt !== undefined) remaining = Math.max(0, dueAt - performance.now()) * speed;
+          schedule();
+        }
         if (before !== match.status.result) snapshot();
         broadcast();
-        if (msg.method === 'clock' || before !== match.status.result) schedule();
       }
       send({ type: 'ack', index, seq: msg.seq, ok: !!result, count: Number.isInteger(result) ? result : undefined });
       break;

@@ -312,6 +312,112 @@ test('the phone kitchen inspector follows its cook from collecting ingredients t
   await sheet.getByRole('button',{name:/Срочно убрать здесь/}).waitFor();
 });
 
+test('phone inspects a private washroom, habits, trust and prisoner decisions',async t=>{
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:2});
+  const pos=C.home-C.W, guest=state.valley.groups[0].members.pop();
+  state.animals=[{id:90,kind:'deer',pos:pos+2,origin:pos+2,from:pos+2,temperament:1}];
+  state.pause=true;
+  for(let i=-2;i<=3;i++) state.tiles[pos+i]={type:'grass',variant:0};
+  state.tiles[pos].type='latrine';
+  state.tiles[pos-1].type='privacyScreen';
+  state.tiles[pos+1].type='washstand';
+  Object.assign(guest,{hp:42,pos:pos-2,from:pos-2});
+  state.valley.prisoners=[{person:guest,faction:state.valley.groups[0].id,pos:pos-2,status:'captive',since:0}];
+  state.colonists.forEach((c,i)=>c.pos=c.from=C.home+C.W+i);
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.touchscreen.tap(195,386);
+  await page.getByText(/Есть уединение · Есть вода/).waitFor();
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(267,386);
+  await page.getByText(/Характер · Осторожный/).waitFor();
+  await tap(page,'Приглядеться издали');
+  assert.equal((await snapshot(page)).state.animals[0].approach,'watch');
+  await page.touchscreen.tap(123,386);
+  await tap(page,'Обратить в рабство');
+  assert.equal((await snapshot(page)).state.valley.prisoners[0].policy,'forced');
+  await tap(page,'Отменить принудительный труд');
+  assert.equal((await snapshot(page)).state.valley.prisoners[0].policy,undefined);
+  await page.keyboard.press('Escape');
+  await page.locator('#people button').first().tap();
+  await page.locator('.daily-needs summary').tap();
+  assert.match(await page.locator('.daily-needs').innerText(),/Потребность в уборной/);
+});
+
+test('phone opens the correct prisoner at a marked bed, verifies status and releases the same person',async t=>{
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:2});
+  const pos=C.home-C.W, origin=state.valley.groups[0], person=origin.members.pop();
+  origin.met=true;
+  state.animals=[];
+  state.pause=true;
+  for(let x=-2;x<=2;x++) for(let y=-2;y<=2;y++) state.tiles[pos+x+y*C.W]={
+    type:!x && y===2 ? 'door':Math.abs(x)===2 || Math.abs(y)===2 ? 'wall':'grass',variant:0};
+  Object.assign(state.tiles[pos],{type:'bed',medical:true,forPrisoners:true});
+  Object.assign(person,{hp:91,sick:0,pos,from:pos});
+  state.valley.prisoners=[{person,faction:origin.id,pos,bed:pos,status:'captive',since:0}];
+  state.colonists.forEach((c,i)=>c.pos=c.from=C.home+2*C.W+i);
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.touchscreen.tap(195,386);
+  const heading=page.locator('[data-captive="'+person.id+'"]');
+  await page.waitForFunction(el=>{
+    const box=el.getBoundingClientRect(), panel=el.parentNode.getBoundingClientRect();
+    return box.top>=panel.top-1 && box.bottom<=panel.bottom;
+  },await heading.elementHandle());
+  await tap(page,'Обратить в рабство');
+  await page.keyboard.press('Escape');
+  const face=page.locator('#people [data-person="'+person.id+'"]');
+  await face.tap();
+  await page.getByText(/Кандалы · скорость −35%/).waitFor();
+  await tap(page,'Дать свободу');
+  const {state:after}=await snapshot(page);
+  assert.equal(after.valley.groups[0].members.filter(c=>c.id===person.id && !c.bondage).length,1);
+  assert.equal(after.colonists.some(c=>c.id===person.id),false);
+  assert.equal(after.valley.prisoners.length,0);
+});
+
+test('phone finds the only casualty among 100 residents using the folded roster',async t=>{
+  const state=require('./population.cjs').district();
+  state.pause=true;
+  const patient=state.colonists.at(-1);
+  patient.hp=14;
+  patient.casualty={deadline:32};
+  const page=await mobile(t,{state:Sim.packState(state),meta:C.emptyMeta()});
+  const faces=page.locator('#people button:visible');
+  assert.equal(await faces.count(),100);
+  await tap(page,'Свернуть портреты');
+  assert.match(await page.locator('#roster-fold').innerText(),/⚠ 1$/);
+  await tap(page,'Развернуть портреты');
+  await page.selectOption('#roster-view','help');
+  assert.equal(await faces.count(),1);
+  assert.equal(await faces.getAttribute('data-person'),String(patient.id));
+  await faces.tap();
+  await page.getByRole('button',{name:/Спасти в первую очередь/}).waitFor();
+});
+
+test('top roster filters, pins and folds on phone and desktop',async t=>{
+  const page=await mobile(t);
+  const controls=page.locator('#roster'), faces=page.locator('#people button:visible');
+  for(const width of [320,390,1100]){
+    await page.setViewportSize({width,height:800});
+    const box=await controls.boundingBox();
+    assert.ok(box.y<105 && Math.abs(box.x+box.width/2-width/2)<2);
+    assert.ok(box.width<=width-12);
+  }
+  await page.setViewportSize({width:390,height:844});
+  await faces.nth(1).tap();
+  await tap(page,'В избранные');
+  await page.keyboard.press('Escape');
+  await page.selectOption('#roster-view','pins');
+  assert.equal(await faces.count(),1);
+  await tap(page,'Свернуть портреты');
+  assert.equal(await faces.count(),0);
+  await tap(page,'Развернуть портреты');
+  assert.equal(await faces.count(),1);
+  if(process.env.AMBER_SCREENSHOTS){
+    await page.selectOption('#roster-view','all');
+    await page.screenshot({path:resolve(require('node:os').tmpdir(),'amber_roster.png'),scale:'css'});
+  }
+});
+
 test('either half of a sleeping spot opens the same saved assignment on a phone', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), spot = camp + 3;
   const wing = spot + C.W;
@@ -335,6 +441,54 @@ test('either half of a sleeping spot opens the same saved assignment on a phone'
   await tap(page, 'Любой поселенец');
   await sheet.getByText('Общее спальное место', { exact: true }).waitFor();
   assert.equal((await snapshot(page)).state.tiles[spot].bedOwner, undefined);
+  await tap(page,'Для пленников');
+  await tap(page,'Для лечения');
+  const tile=(await snapshot(page)).state.tiles[spot];
+  assert.ok(tile.forPrisoners && tile.medical);
+});
+
+test('phone housing forecast finds a free horizontal pair and marks just that sleeping spot', async t => {
+  const meta = C.emptyMeta(), state = C.create(711,meta,{scenario:'pioneers'});
+  const right = C.campPosition(state) + 4;
+  for (const pos of [right-1,right]) state.tiles[pos] = {type:'grass',variant:0};
+  state.roofs = { [right]:true, [right-1]:true };
+  const page = await mobile(t,{state,meta});
+  await tap(page,'Время и цель экспедиции');
+  await tap(page,/^Ночлег к морозу.*Есть место для лежанки/);
+  const button = page.getByRole('button',{name:/^Отметить место под крышей/});
+  await button.waitFor();
+  assert.match(await button.innerText(),/Ночлег · 0 \/ 3/);
+  assert.ok((await button.boundingBox()).height >= 44);
+  await button.tap();
+  const saved = (await snapshot(page)).state;
+  assert.equal(saved.tiles[right].type,'sleepSpot');
+  assert.equal(saved.tiles[right-1].partOf,right);
+  assert.equal(C.shelters(saved),1);
+  assert.equal(saved.stock.wood,state.stock.wood);
+  assert.equal(saved.tick,state.tick);
+});
+
+test('phone housing queue points out a sealed approach and a material shortage', async t => {
+  const meta = C.emptyMeta(), state = C.create(711,meta,{scenario:'pioneers'});
+  const start = C.campPosition(state), corner = start + 4;
+  for (const pos of [corner+1,corner-1,corner+C.W,corner-C.W]) state.tiles[pos] = {type:'wall',variant:0};
+  state.tiles[corner] = {type:'rock',variant:0,order:'mineRock',afterCut:'wall'};
+  state.tiles[start-3] = {type:'grass',variant:0,order:'door'};
+  state.stacks = []; state.piles = []; state.stock.wood = 0;
+  const page = await mobile(t,{state,meta});
+  await tap(page,'Стройка');
+  await tap(page,'Очередь');
+  const rows = page.locator('.construction-entries');
+  await rows.getByRole('button',{name:/Деревянная дверь.*Не хватает материалов/}).waitFor();
+  const bad = rows.getByRole('button',{name:/Деревянная стена.*Нет прохода от лагеря/});
+  await bad.waitFor();
+  assert.equal(await rows.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_housing.png'),scale:'css'
+  });
+  await bad.tap();
+  await page.locator('#sheet[data-panel="tile"]').waitFor();
+  assert.equal((await snapshot(page)).state.tiles[corner].afterCut,'wall');
 });
 
 test('a phone blueprint has live worker and partial delivery status', async t => {
@@ -375,6 +529,7 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   assert.equal(underway.colonists[0].task.input.stored, false);
   await tap(page, 'Стройка');
   await tap(page, 'Очередь');
+  await sheet.locator('.construction-entries').getByText(new RegExp(builder.name + ' · Идёт за материалами')).waitFor();
   await sheet.getByRole('button', { name: /Плита для готовки.*Завезено 2 \/ 6 древесины/ }).tap();
   await tap(page, 'Снять задание');
   const saved = (await snapshot(page)).state;
@@ -444,6 +599,21 @@ test('a phone player can move an undrafted settler through obstacles and inspect
   await tap(page, 'Показать, куда идёт');
   await page.touchscreen.tap(195, 422);
   await page.locator('#sheet').getByRole('heading', { name: 'Тропа', exact: true }).waitFor();
+});
+
+test('phone science panel locates a desk hemmed in by two buildings', async t => {
+  const meta = C.emptyMeta(), state = C.create(711,meta,{scenario:'pioneers'});
+  const desk = C.campPosition(state)+3;
+  state.tiles[desk] = {type:'researchBench',rotation:0,variant:0};
+  state.tiles[desk+1] = {type:'buildingPart',partOf:desk,variant:0};
+  state.tiles[desk+1-C.W] = {type:'kitchen',variant:0};
+  state.tiles[desk+1+C.W] = {type:'latrine',variant:0};
+  const page = await mobile(t,{state,meta});
+  await tap(page,/^Лагерь$/);
+  await tap(page,/^Исследования$/);
+  await page.getByText('Нет прохода к рабочему месту исследователя.').waitFor();
+  await tap(page,/^Показать стол исследователя/);
+  await page.locator('#sheet[data-panel="tile"]').getByRole('heading',{name:'Стол исследователя'}).waitFor();
 });
 
 test('a phone player opens a locked project, builds a research table and unlocks the recipe while time runs', async t => {
@@ -1470,7 +1640,10 @@ test('right click opens a keyboard-operable menu for objects and moves immediate
   for (let y = -1; y <= 2; y++) for (let x = -2; x <= 5; x++) state.tiles[center + y * C.W + x] = { type: 'grass', variant: 0 };
   state.tiles[tree].type = 'tree';
   state.tiles[bush].variant = 5;
-  Object.assign(worker, { pos: center, from: center });
+  Object.assign(worker, { pos: center, from: center, energy:0, work:{wood:0,build:0},
+    task:{job:'rest',pos:center,path:[]} });
+  state.stock.wood=10;
+  state.tiles[center+3+C.W].order='roof';
   state.animals = []; state.piles = []; state.stacks = [];
   const page = await mobile(t, { state, meta }, true);
   await page.evaluate(({ W, plots }) => {
@@ -1482,12 +1655,18 @@ test('right click opens a keyboard-operable menu for objects and moves immediate
       window.contextCells = plots.map(pos => [bounds.left + view.x + (pos % W + .5) * T * view.scale,
         bounds.top + view.y + (Math.floor(pos / W) + .5) * T * view.scale]);
     };
-  }, { W: C.W, plots: [tree, bush, goal, stop] });
+  }, { W: C.W, plots: [tree, bush, goal, stop, center+3+C.W] });
   await page.locator(`.person[data-person="${worker.id}"]`).click();
   await page.waitForFunction(() => window.contextCells);
-  const [chop, berry, go, end] = await page.evaluate(() => window.contextCells);
-  await page.mouse.click(...chop, { button: 'right' });
+  const [chop, berry, go, end, roof] = await page.evaluate(() => window.contextCells);
+  await page.mouse.click(...roof, { button: 'right' });
   const menu = page.getByRole('menu', { name: 'Действия на карте' });
+  assert.equal(await menu.getByRole('menuitem',{name:/приоритет|в первую очередь/i}).count(),0);
+  await menu.getByRole('menuitem',{name:'Построить крышу',exact:true}).click();
+  const assigned=(await snapshot(page)).state.colonists[0].task;
+  assert.equal(assigned.project,'roof');
+  assert.equal(assigned.manual,true);
+  await page.mouse.click(...chop, { button: 'right' });
   assert.ok(await menu.getByRole('menuitem', { name: 'Расчистить с корнем' }).isVisible());
   assert.ok(await menu.getByRole('menuitem', { name: 'Выбрать постройку' }).isVisible());
   await menu.getByRole('menuitem', { name: 'Срубить дерево' }).click();
@@ -1614,6 +1793,37 @@ test('a selected resident can attack visitors or neighbours and control furnitur
   assert.equal((await snapshot(page)).state.colonists[0].task,null);
   await attack.click();
   assert.equal((await snapshot(page)).state.colonists[0].task.animal,goat.id);
+});
+
+test('phone long press wakes a sleeper for a marked tree and explains a breakdown',async t=>{
+  for (const breakdown of [false,true]) {
+    const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:1});
+    const [actor]=state.colonists, pos=C.home-5*C.W;
+    for(let y=-6;y<=0;y++) for(let x=-3;x<=3;x++) state.tiles[C.home+y*C.W+x]={type:'grass',variant:0};
+    state.tiles[pos]={type:'tree',order:'wood',variant:0};
+    state.pause=true;
+    state.animals=[]; state.stacks=[]; state.piles=[];
+    Object.assign(actor,{pos:C.home,from:C.home,work:{wood:0},energy:0,
+      task:{job:breakdown?'leisure':'rest',kind:breakdown?'quiet':undefined,pos:C.home,path:[],until:18}});
+    const page=await mobile(t,{state,meta:C.emptyMeta()});
+    await page.locator('.person[data-person="0"]').tap();
+    const menu=page.getByRole('menu',{name:'Действия на карте'});
+    const touch=await page.context().newCDPSession(page);
+    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:195,y:241}]});
+    await menu.waitFor();
+    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await touch.detach();
+    const chop=menu.getByRole('menuitem',{name:'Срубить дерево'});
+    if (breakdown) {
+      assert.equal(await chop.count(),0);
+      assert.ok(await menu.getByRole('menuitem',{name:/Нервный срыв/}).isDisabled());
+    } else {
+      await chop.tap();
+      const task=(await snapshot(page)).state.colonists[0].task;
+      assert.equal(task.job,'wood');
+      assert.equal(task.manual,true);
+    }
+  }
 });
 
 test('right click and long press offer direct rescue and capture for both types of fallen visitor', async t => {
@@ -2201,6 +2411,44 @@ test('room inspector on a phone previews a cleanup, saves its priority and expla
   const detail = await page.locator('.pastime-detail').innerText();
   assert.match(detail,/Сон · Уютно · \+0,13.*16 ч/);
   assert.match(detail,/Обед · Неуютно · -0,17.*6,5 ч/);
+});
+
+test('phone controls the fire and exterior vent before electricity and keeps them after reload', async t => {
+  const state = C.create(711, undefined, { scenario:'pioneers', colonyCount:1 });
+  const pos = C.home - C.W, door = pos + 2*C.W;
+  state.animals = []; state.piles = []; state.stacks = [];
+  state.tick = 18; state.weather = 'cold'; state.pause = true;
+  for (let y=-2; y<=2; y++) for (let x=-2; x<=2; x++) {
+    const type = y===2 && !x ? 'door' : Math.abs(x) === 2 || Math.abs(y) === 2 ? 'wall' : 'grass';
+    state.tiles[pos+x+y*C.W] = {type,variant:0};
+  }
+  Object.assign(state.tiles[pos],{type:'hearth',burning:true,fuel:8});
+  Object.assign(state.tiles[pos+1],{type:'stove',fuel:0});
+  state.colonists.forEach((c,i) => c.from = c.pos = pos + 3*C.W + i);
+  const page = await mobile(t, {state,meta:C.emptyMeta()});
+  const selected = page.locator('.climate-modes [aria-pressed=true]');
+  await page.touchscreen.tap(195,386);
+  assert.equal(await selected.innerText(),'Слабый');
+  await tap(page,'Сильный');
+  assert.equal((await snapshot(page)).state.tiles[pos].fireMode,'high');
+  assert.match(await page.locator('.manual-climate small').innerText(),/Осталось 2 ч/);
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_hearth.png'), scale:'css'
+  });
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(195,458);
+  await tap(page,'На ночь');
+  assert.equal((await snapshot(page)).state.tiles[door].ventMode,'night');
+  assert.ok(await page.locator('.climate-modes button').evaluateAll(buttons =>
+    buttons.length === 3 && buttons.every(b => b.offsetHeight >= 44 && b.scrollWidth <= b.clientWidth)));
+  await page.reload();
+  await page.touchscreen.tap(195,458);
+  assert.equal(await selected.innerText(),'На ночь');
+  await page.keyboard.press('Escape');
+  await page.touchscreen.tap(195,386);
+  assert.equal(await selected.innerText(),'Сильный');
+  await tap(page,'Погасить');
+  assert.equal((await snapshot(page)).state.tiles[pos].burning,false);
 });
 
 test('phone temperature layer reads the room and opens a persistent thermostat on the second tap', async t => {
@@ -5397,13 +5645,13 @@ test('phone-sized landmarks and appliances remain distinct by day, at night and 
     s.visionEnabled = false;
     s.animals = []; s.piles = []; s.stacks = []; s.colonists = [];
     const size = 36, canvas = document.createElement('canvas'), start = C.W * 44 + 48;
-    const types = ['hut','damagedHut','pantry','infirmary','beacon','pen','grave','stove','heater','cooler','cistern','lamp',
-      'ruins','spring','oldMill','reeds','generator','battery','powerStation','smelter'];
+    const types = ['hut','damagedHut','pantry','infirmary','beacon','pen','grave','lamp','heater','cooler','hearth','stove',
+      'ruins','spring','oldMill','reeds','generator','battery','powerStation','smelter','cistern','latrine','privacyScreen','washstand','bathroom'];
     const pos = i => start + (i % 4) * 2 + Math.floor(i / 4) * C.W * 2;
-    for (let y=-3;y<=10;y++) for (let x=-3;x<=9;x++) {
+    for (let y=-3;y<=15;y++) for (let x=-3;x<=9;x++) {
       s.tiles[start+y*C.W+x] = {type:'grass', biome:'meadow', variant:0};
     }
-    canvas.width = size*8; canvas.height = size*10;
+    canvas.width = size*8; canvas.height = size*14;
     const g = canvas.getContext('2d',{willReadFrequently:true});
     const view = { x: -(start%C.W)*size, y: -(Math.floor(start/C.W)-1)*size, scale:size/A.T, min:.1 };
     const paint = occupied => {
@@ -5429,7 +5677,9 @@ test('phone-sized landmarks and appliances remain distinct by day, at night and 
         if (area<85) failures.push({weather,tick,type,area});
       }
       for (const [a,b] of [['hut','damagedHut'],['hut','pantry'],['hut','infirmary'],['heater','cooler'],['stove','heater'],
-        ['stove','generator'],['heater','generator'],['generator','battery'],['battery','powerStation'],['cooler','powerStation']]) {
+        ['latrine','hut'],['latrine','bathroom'],['privacyScreen','latrine'],['washstand','cistern'],['bathroom','cooler'],
+        ['hearth','stove'],['hearth','heater'],['hearth','smelter'],['stove','generator'],['heater','generator'],
+        ['generator','battery'],['battery','powerStation'],['cooler','powerStation']]) {
         const area = different(scene[types.indexOf(a)],scene[types.indexOf(b)]);
         if (area<110) failures.push({weather,tick,a,b,area});
       }

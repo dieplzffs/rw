@@ -533,21 +533,6 @@ window.ColonyIllustration = (() => {
     }
     g.restore();
   }
-  const shingle = new Path2D('M0 0H8V6L7 7.5 2 8 0 6Z');
-  function shingles(g, x, y) {
-    g.save(); g.beginPath(); g.rect(x,y,T,T); g.clip();
-    g.fillStyle = '#452938'; g.fillRect(x,y,T,T);
-    for (let j = -1; j < 4; j++) for (let i = -1; i < 3; i++) {
-      const px = x + i * 8 + (j & 1) * 4, py = y + j * 6;
-      g.save(); g.translate(px,py);
-      const shade = sample(px + py * 79);
-      paint(g, shingle, ramp(g, 0,1,1,7, '#6d3231', shade < .4 ? '#b54b33' : '#cf663a', '#f19850'), '#622e2c',.68);
-      oval(g,2,4.6,.49,1.7,'#ffc06770',.12);
-      g.restore();
-    }
-    g.restore();
-  }
-
   const stitch = new Path2D('M0-3 2.5 0 0 3-2.5 0Z');
   function bed(g, x, y, turn, cells, type) {
     const mat = type === 'sleepSpot', medic = type === 'hospitalBed';
@@ -1080,15 +1065,60 @@ window.ColonyIllustration = (() => {
     shape(g,'M0-.3Q5 5 0 6Q-5 5 0-.3Z','#5ccce5');
     oval(g,-.79,3,.54,1.13,'#dcfcff',.23);
   }
+  function outhouse(g,snow) {
+    shape(g,'M-8-7L-3-13 8-7V5L3 8H-8Z',burnish(g,'#f1bc72','#a35d39','#633748'));
+    shape(g,'M3-6L9-8V5L3 8Z','#593c4c');
+    shape(g,'M-7 7V-6H1V7Z',burnish(g,'#dfa05a','#b46d41','#774337'));
+    stroke(g,'M-4-5V6M-1-5V6','#8c5238',.8);
+    shape(g,'M-11-6L-4-15 6-16 11-8 3-6-4-11-9-4Z',burnish(g,'#88bd97','#477466','#364357'));
+    stroke(g,'M-10-6L-4-14 6-15 10-9',snow?'#e7f6fe':'#c3dca1',1.45);
+    shape(g,'M-2-5Q-6-4-5-1Q-4 1-1 0Q-4-1-2-5Z','#ffe495');
+    oval(g,0,3,1,1,'#ffdc86');
+    stroke(g,'M-7 7H2','#f1b66b',1.2);
+  }
+  function screen(g,snow) {
+    shape(g,'M-10-8L-4-12 3-9 10-12V5L3 8-4 5-10 8Z',burnish(g,'#ffdc98','#c58950','#72444b'));
+    shape(g,'M-4-11L3-8V7L-4 4Z','#ac6355');
+    stroke(g,'M-9-5L-4-8 3-5 9-8M-9 5L-4 2 3 5 9 2','#863e43',1.6);
+    stroke(g,'M-10 8V-8M-4 6V-12M3 9V-9M10 6V-12',contour,1.7);
+    stroke(g,'M-10-8L-4-11 3-8 10-11',snow?'#f4fcff':'#ffe6ae',1.35);
+  }
+  function washstand(g) {
+    shape(g,'M-8 6V-2H8V6L5 8 4 2H-4L-5 8Z',burnish(g,'#db934b','#a55e42','#4d3448'));
+    shape(g,'M-10-5Q-9 4 0 4Q9 4 10-5Z',burnish(g,'#fff5ce','#b5dddf','#537090'));
+    oval(g,0,-5,10.5,4.6,contour); oval(g,0,-5,9.3,3.55,'#eeedd7'); oval(g,0,-4.6,7.6,2.5,'#3296b2');
+    stroke(g,'M-6-4L0-3.5','#affafa',1.3);
+    shape(g,'M3-7V-13H-2L-3-10H0V-7Z','#e7ae54');
+    oval(g,-2,-7,1,1.6,'#a7ffff');
+  }
+  function bath(g,snow) {
+    shape(g,'M-9-8L-4-12 9-10V5L4 8H-9Z',burnish(g,'#c2ffed','#468e99','#33405c'));
+    shape(g,'M4-7L9-10V5L4 8Z','#324964');
+    shape(g,'M-11-9L-6-14H8L11-10 4-6H-11Z',burnish(g,'#fff5cd','#c4d9d8','#7d83a4'));
+    stroke(g,'M-9-10L-5-13H8',snow?'#fff':'#fff7e2',1.4);
+    shape(g,'M-3-5Q-9 2-3 4Q3 3-3-5Z','#b7faff');
+    stroke(g,'M-8 6H3M2-3V2','#ffcf81',1.35);
+  }
+  function stoneHearth(g,snow) {
+    // Low fieldstone arch, broad hearthstone and a little terracotta flue.
+    shape(g,'M1-7V-14L7-13V-5Z',burnish(g,'#de9061','#a6543b','#52313b'));
+    shape(g,'M0-15L6-16 9-14 8-12 1-12Z',snow ? '#f6f7ee' : '#f1a66d');
+    shape(g,'M-10 3V-2Q-8-10 1-10L7-8 10-4V4L5 7H-7Z',burnish(g,'#e5c396','#a4876f','#525368'));
+    shape(g,'M6-7L10-4V4L5 7 4 0Z','#565368');
+    shape(g,'M-6 5V-1Q-2-8 3-2L4 5Z','#302030');
+    stroke(g,'M-9-3L-6-2M-6-7L-4-4M0-9L-1-5M4-7L2-4M4 0L9-1M-10 1H-7',contour,.97);
+    stroke(g,'M-9-3Q-6-9 0-9L5-7',snow ? '#f7ffff' : '#ffe3b5',1.45);
+    shape(g,'M-11 4L-6 3H5L10 5 6 8H-9Z',burnish(g,'#edc394','#ac7454','#5e454a'));
+    stroke(g,'M-5 2L1 0M-3 0L2 2','#d4773b',1.55);
+    stroke(g,'M-8 6L4 6','#ffce83',.88);
+  }
   function furnace(g) {
     shape(g,'M-9-3H9L7 6H5L3 1H-3L-5 6H-7Z',burnish(g,'#bc8967','#6b4d45','#393243'));
     oval(g,0,-1.7,10.8,5.5,contour);
     oval(g,0,-2.14,9.95,4.38,'#dc9252');
     oval(g,0,-2,8.52,3.54,'#69283a');
-    for (let i=0;i<6;i++) oval(g,-6.84+i*2.7,-1,1.4,1.13,i%2?'#ff8b23':'#ffce53');
-    shape(g,'M-6-2Q-8-6-4-10L-3-7Q.5-9-.2-15Q5-12 4-6L6-8Q8-4 5-2Z','#fa5d22');
-    shape(g,'M-3-.8Q-6-4-2-7L-1-4Q2-6 2-10Q6-4 3-.8Z','#ffde57',null);
-    oval(g,.3,-2.5,1.85,2.4,'#fffada');
+    for (let i=0;i<6;i++) oval(g,-6.84+i*2.7,-1,1.4,1.13,i%2?'#bc6a42':'#8c5038');
+    stroke(g,'M-6-3L4-1M-4-1L5-3','#e49f68',1.3);
     stroke(g,'M-6 3H6','#b36836',.92);
   }
   function dynamo(g,snow) {
@@ -1228,10 +1258,11 @@ window.ColonyIllustration = (() => {
     if(snow) stroke(g,'M-9 6H5','#e7f6ff',1.13);
   }
   const landmarks = {
+    latrine:outhouse, privacyScreen:screen, washstand, bathroom:bath,
     ruins, clearedRuin:ruins, clearedMill:ruins, spring:wildSpring, fishing:shoal, herbs:medicinePlot,
     hut:cottage, damagedHut:cottage, infirmary:cottage, pantry:cottage, oldMill:cottage,
     beacon:watchfire, stump:logStump, reeds:reedBed, pen:paddock, grave:headstone, cistern:reservoir,
-    heater:radiator, cooler:chiller, stove:furnace, barricade:stakeWall,
+    heater:radiator, cooler:chiller, hearth:stoneHearth, stove:furnace, barricade:stakeWall,
     generator:dynamo, battery:accumulators, powerStation:coolingTower
   };
   function miniature(g,type,snow) {
@@ -1591,53 +1622,6 @@ window.ColonyIllustration = (() => {
     }
     g.restore();
   }
-
-  // Cutaway overlay. Only exposed edges have eaves, so an L-shaped space
-  // still reads as a single roof and the room stays visible underneath.
-  const roofTile = new Path2D('M0 0H8L7.6 3.2Q4 4.7.4 3.2Z');
-  const glaze = new Path2D('M1.1 2.45Q4 3.6 6.9 2.5');
-  function roofEdge(g, x, y, mask, snow) {
-    g.save();
-    g.translate(x, y);
-    g.fillStyle = '#28c6bc34';
-    g.fillRect(0,0,T,T);
-    g.strokeStyle = '#c9fff629';
-    g.lineWidth = .65;
-    g.beginPath();
-    for (let d=8;d<48;d+=8) {
-      g.moveTo(Math.max(0,d-T),Math.min(T,d));
-      g.lineTo(Math.min(T,d),Math.max(0,d-T));
-    }
-    g.stroke();
-    if (mask & 1 || mask & 2) {
-      for (const side of [1,2]) if (mask & side) {
-        const ox = side === 1 ? 0 : T-3;
-        g.fillStyle = '#192c3d'; g.fillRect(ox,0,3,T);
-        g.fillStyle = '#f9bd69'; g.fillRect(ox+.7,0,1.55,T);
-        g.fillStyle = '#fff2a8'; g.fillRect(ox+.7,0,.54,T);
-        g.fillStyle = '#8affeb'; g.fillRect(side===1?3:T-3.65,0,.65,T);
-      }
-    }
-    for (const edge of [4,8]) if (mask & edge) {
-      const lower = edge === 8;
-      g.save();
-      g.translate(0,lower ? T-5.3 : 0);
-      g.fillStyle = '#192639'; g.fillRect(0,0,T,5.3);
-      g.fillStyle = '#f9bd69'; g.fillRect(0,lower ? 4.1 : .55,T,.85);
-      for (let i=0;i<3;i++) {
-        paint(g,roofTile,snow?'#78a3b8':i===1?'#318d95':'#3e7887','#142c48',.6);
-        line(g,glaze,'#9befe0',.72);
-        g.translate(8,0);
-      }
-      g.restore();
-      g.fillStyle = snow ? '#fffcea' : '#fcd381';
-      g.fillRect(0,lower?T-5.5:0,T,1.04);
-      g.fillStyle = '#a0fff0';
-      g.fillRect(0,lower?T-6.2:5,T,.8);
-    }
-    g.restore();
-  }
-
   const cloak = new Path2D('M-3-10Q-8-10-9-5L-11 .2-8 0-9 2.7Q-4 3-1 .9L3-6Z');
   const fold = new Path2D('M-10-.6-7-6Q-4-10-1-8L-5-3-6 .1-7-1-8-.6Z');
   const collar = new Path2D('M-5-8Q.2-6 5-7.5L4-5.3Q1-4-2-4.9L-4.5-2.5-6-3.1-9-1.6-7-5-4-6Z');
@@ -1798,5 +1782,5 @@ window.ColonyIllustration = (() => {
     }
   }
 
-  return { station, landmarks, miniature, pasture, apparel, mantle, finery, portal, cornice, roofEdge, footbridge, road, furrows, plants, sample, rack, placeSetting, herbs, pollen, pin, atlasEdge, lantern, bench, emblem, ramp, visage, cameo, fur, pack, weatherLight, timber, sill, boards, shingles, bed, table, river, canopy, treeShadow, bush, strata };
+  return { station, landmarks, miniature, pasture, apparel, mantle, finery, portal, cornice, footbridge, road, furrows, plants, sample, rack, placeSetting, herbs, pollen, pin, atlasEdge, lantern, bench, emblem, ramp, visage, cameo, fur, pack, weatherLight, timber, sill, boards, bed, table, river, canopy, treeShadow, bush, strata };
 })();

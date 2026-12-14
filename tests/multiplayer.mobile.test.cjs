@@ -35,6 +35,9 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' · лобби н
   }
   const offline = page => page.evaluate(() => localStorage.getItem('amber-hollow-v1'));
   await host.goto(url);
+  await host.click('#learn');
+  await host.getByRole('button',{name:/^Начать обучение/}).click();
+  await host.waitForSelector('#lesson');
   const localSave = await offline(host);
   await host.click('#menu');
   await host.click('.network-entry');
@@ -60,10 +63,15 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' · лобби н
   await shot(guest, 'lobby_desktop');
   await host.click('#net-ready');
   for (const page of [host, guest]) await page.waitForSelector('.game[data-network=true] #people .person');
+  for (const page of [host, guest]) {
+    await page.waitForSelector('#lesson',{state:'hidden'});
+    assert.ok(await page.locator('#learn').isHidden());
+    assert.ok(await page.locator('#lesson-map').isHidden());
+  }
   assert.ok(await guest.isDisabled('#play'));
   assert.ok(await host.isEnabled('#play'));
   await host.click('#play');
-  await guest.waitForSelector('#play[data-label="Запустить время"]');
+  await guest.waitForSelector('#play[data-label="Пауза у хозяина"]');
   await host.click('#speed');
   await guest.waitForFunction(() => document.getElementById('speed').textContent.includes('3'));
   await shot(guest, 'first_camp');
@@ -78,8 +86,31 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' · лобби н
   await guest.click('[data-tab=work]');
   assert.equal(await task.locator('button[aria-pressed=true]').getAttribute('data-priority'), priority);
   await guest.click('#close');
+  // Give a real map order from the second browser while the owner is connected.
+  await guest.evaluate(()=>{
+    const render=ColonyArt.render;
+    ColonyArt.render=(canvas,state,view,...rest)=>{
+      render(canvas,state,view,...rest);
+      const {left,top}=canvas.getBoundingClientRect();
+      const {W,standable}=Colony.forMap(state.mapVersion);
+      const worker=state.colonists[0];
+      const cell=[1,-W,W,-1].map(d=>worker.pos+d).find(p=>standable(state.tiles[p],state.tiles) &&
+        !state.colonists.some(c=>c.pos===p) && !state.animals.some(a=>a.pos===p));
+      window.moveCheck={pos:worker.pos,goal:worker.task?.pos,cell,
+        x:left+view.x+(cell%W+.5)*ColonyArt.T*view.scale,
+        y:top+view.y+(Math.floor(cell/W)+.5)*ColonyArt.T*view.scale};
+    };
+  });
+  await guest.click('#people .person:first-child');
+  await guest.waitForFunction(()=>Number.isFinite(window.moveCheck?.x));
+  const {x,y,cell}=await guest.evaluate(()=>window.moveCheck);
+  await guest.mouse.click(x,y,{button:'right'});
+  const move=guest.getByRole('menuitem',{name:'Идти сюда'});
+  if (await move.isVisible()) await move.click();
+  await guest.waitForFunction(p=>window.moveCheck.goal===p && window.moveCheck.pos!==p,cell);
   await host.click('#play');
-  await guest.waitForSelector('#play[data-label="Пауза"]');
+  await guest.waitForSelector('#play[data-label="Время идёт"]');
+  await guest.waitForFunction(p=>window.moveCheck.pos===p,cell);
   const hour = await guest.innerText('#hour');
   await guest.waitForFunction(previous => document.getElementById('hour').textContent !== previous, hour);
   await guest.click('#people .person:first-child');
@@ -91,7 +122,12 @@ for (const engine of [chromium, webkit]) test(engine.name() + ' · лобби н
   await host.click('#net-leave');
   await host.waitForSelector('.game:not([data-network])');
   assert.equal(await offline(host), localSave);
-  await guest.waitForSelector('#play:enabled');
+  await host.waitForSelector('#lesson');
+  assert.equal(await host.innerText('#lesson-step'),'1 / 10');
+  await guest.waitForSelector('#play:disabled');
+  assert.ok(await guest.isDisabled('#speed'));
+  await guest.keyboard.press('1');
+  assert.equal(await guest.innerText('#speed'),'3×');
   await host.click('#menu');
   await host.click('.network-entry');
   await host.click('#net-restore button');

@@ -14,10 +14,14 @@
   <script defer src="trail.js"></script>
   <script defer src="civilization.js"></script>
   <script defer src="climate.js"></script>
+  <script defer src="life.js"></script>
+  <script defer src="tutorial.js"></script>
   <script defer src="sim.js"></script>
   <script defer src="lighting.js"></script>
   <script defer src="illustration.js"></script>
   <script defer src="abilities.js"></script>
+  <script defer src="combat-motion.js"></script>
+  <script defer src="roofs.js"></script>
   <script defer src="art.js"></script>
   <script defer src="audio.js"></script>
   <script defer src="multiplayer.js"></script>
@@ -28,6 +32,7 @@
     <section class="map" aria-label="Карта поселения">
       <canvas width="432" height="360" id="world" aria-label="Карта долины"></canvas>
       <canvas id="world-lighting" aria-hidden="true" hidden></canvas>
+      <div id="lesson-map" aria-hidden="true" hidden></div>
       <div id="level-up-marker" class="level-up-marker" aria-hidden="true" hidden></div>
     </section>
     <div class="hud-top">
@@ -45,6 +50,18 @@
         </div>
         <button class="icon-button glass" id="menu" aria-label="Меню"><i data-icon="settings"></i></button>
       </div>
+    </div>
+    <div id="roster" class="roster glass" aria-label="Поселенцы" role="group">
+      <label id="roster-filter" title="Фильтр поселенцев"><span aria-hidden="true">☰</span>
+        <select id="roster-view" aria-label="Фильтр поселенцев">
+          <option value="all">Все жители</option><option value="pins">Избранные</option>
+          <option value="help">Нужна помощь</option><option value="care">На лечении</option>
+          <option value="idle">Без дела</option><optgroup id="roster-jobs" label="Профессии"></optgroup>
+        </select>
+      </label>
+      <div class="people" id="people" aria-label="Поселенцы"></div>
+      <span id="roster-empty" hidden>Никого</span>
+      <button id="roster-fold" type="button" aria-expanded="true" aria-label="Свернуть портреты">⌃</button>
     </div>
     <button id="perk-queue" class="glass perk-queue" type="button" hidden>
       <i data-icon="mark" aria-hidden="true"></i><span>Перки</span><b id="perk-count"></b>
@@ -86,12 +103,24 @@
     <div class="map-actions glass" id="map-actions" role="menu" aria-label="Действия на карте" hidden></div>
     <output class="glass" id="draft-total" aria-live="off" hidden></output>
     <div class="hud-bottom">
+      <aside class="lesson glass" id="lesson" aria-label="Обучение" hidden>
+        <div class="lesson-caption">
+          <strong id="lesson-title"></strong>
+          <span id="lesson-step"></span>
+        </div>
+        <div class="lesson-progress" aria-hidden="true"><i></i></div>
+        <p id="lesson-text" role="status"></p>
+        <div class="lesson-controls">
+          <button id="lesson-action"></button>
+          <button id="lesson-index" aria-label="Шаги обучения"><i data-icon="book"></i>Шаги</button>
+        </div>
+      </aside>
       <button class="arrival glass" id="arrival" hidden><i data-icon="camp"></i><span>Первый лагерь</span></button>
       <button class="notice glass" id="notice" hidden>
         <i data-icon="quill"></i><span id="headline"></span>
       </button>
       <div class="quick-row">
-        <div class="people glass" id="people" aria-label="Поселенцы"></div>
+        <button id="learn" class="glass" hidden><i data-icon="book"></i><span>Обучение</span></button>
         <div class="clock-controls glass">
           <button id="play" aria-label="Запустить время" aria-keyshortcuts="Space"><i data-icon="play"></i><span>Пуск</span></button>
           <button id="speed" aria-label="Скорость 1×" aria-keyshortcuts="1 2 3" title="Скорости 1×, 3× и 6×">1×</button>

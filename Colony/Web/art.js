@@ -2,6 +2,7 @@
   'use strict';
   let C = Colony.forMap(), { W, H } = C;
   const { DAY } = Colony;
+  const Battle = window.ColonyCombat;
   const illustration = window.ColonyIllustration;
   const T = 24, MARGIN = 12 * T;
   let WIDTH = W * T, HEIGHT = H * T;
@@ -1025,6 +1026,31 @@
       ['#888981', 'M-3 1V-6Q-3-9 0-9Q3-9 3-6V1Z'],
       [null, 'M0-7V-2M-1.5-5H1.5M-7 3L-4 4M5 3L7 2']
     ],
+    latrine: [
+      ['#b67446','M-8-7L-4-12 9-7V5L3 8H-8Z'],['#664556','M3-6L9-7V5L3 8Z'],
+      ['#46766d','M-11-6L-4-15 6-16 11-8 3-6-4-11-9-4Z'],['#efca74','M-2-5Q-8-2-3 1H0Q-4-1-2-5Z'],
+      [null,'M-7 7V-6H1V7M-2 3H1']
+    ],
+    privacyScreen: [
+      ['#eebb79','M-10-8L-4-12 3-9 10-12V5L3 8-4 5-10 8Z'],['#af6152','M-4-11L3-8V7L-4 4Z'],
+      [null,'M-9-5L-4-8 3-5 9-8M-9 5L-4 2 3 5 9 2']
+    ],
+    washstand: [
+      ['#bc7848','M-8 6V-2H8V6L5 8 4 2H-4L-5 8Z'],['#dbefde','M-10-5Q-9 4 0 4Q9 4 10-5Q0-12-10-5Z'],
+      ['#4fbcdf','M-9-5Q0-11 9-5Q0 1-9-5Z'],['#dfab4d','M3-7V-13H-2L-3-10H0V-7Z']
+    ],
+    bathroom: [
+      ['#50949e','M-9-8L-4-12 9-10V5L4 8H-9Z'],['#344b62','M4-7L9-10V5L4 8Z'],
+      ['#d8ede3','M-11-9L-6-14H8L11-10 4-6H-11Z'],['#b7faff','M-3-5Q-9 2-3 4Q3 3-3-5Z']
+    ],
+    hearth: [
+      ['#b56341','M1-6V-14L7-13V-5ZM-1-15H8V-12H-1Z'],
+      ['#b5997c','M-10 4V-2Q-7-11 1-10L7-8 10-4V4L5 7H-7Z'],
+      ['#615868','M5-7L10-4V4L5 7Z'],
+      ['#33252f','M-6 4V-1Q-2-8 3-2L4 4Z'],
+      ['#d79760','M-11 4L-6 3H5L10 5 6 8H-9Z'],
+      [null,'M-9-3L-6-2M-6-7L-4-4M0-9L-1-5M4-7L2-4M4 0L9-1M-10 1H-7']
+    ],
     stove: [
       ['#785048', 'M-7 1-5 2-5 7-7 7ZM5 1 7 0 7 6 5 7ZM-1 4H1V8H-1Z'],
       ['#af6f50', 'M-10-2Q0-6 10-2L7 3Q0 7-7 3Z'],
@@ -1654,7 +1680,7 @@
     else if (type === 'fence') drawFence(g, x, y, wallLeft | wallRight);
     else if (type === 'fenceGate') drawGateFrame(g, x, y, rotation ?? 0, true);
     else if (Colony.floors.includes(type)) paintFloor(g, x, y, 0, type);
-    else if (type === 'roof') paintRoofTile(g, x, y);
+    else if (type === 'roof') ColonyRoofs.thumbnail(g,x,y,illustration);
     else {
       sprite(g, x, y, 0, rotation === undefined ? tile : { ...tile, rotation }, false, ink);
       if (type === 'door') {
@@ -1780,28 +1806,6 @@
     }
     g.strokeStyle = color;
     g.strokeRect(left * T + .5, top * T + .5, (right - left + 1) * T - 1, (bottom - top + 1) * T - 1);
-  }
-  const shingleSeams = new Path2D('M0 5.8Q6 4.8 12 5.8T24 5.8M0 12Q6 11 12 12T24 12M0 18.5Q6 17 12 18.5T24 18.5M7 0l.5 5.3m10-5.3.8 5m-6.7.5 1 6m-8.2.2.7 6.4m12.2-6.5 1 6.4m-7.9.4.4 5.5');
-  const shingleGrain = new Path2D('M2 3l2.5-.55m9 1.2 2-1.1M7.5 9.5l2.1-.7m8 1.2 3-.8M6.5 16l2.4-.8m4.5-.2 1.8-.7M15 22l2.7-1.1m2.5 1.4 2-.7');
-  function paintRoofTile(g, x, y) {
-    if (story()) return illustration.shingles(g, x, y);
-    g.save();
-    g.translate(x, y);
-    rect(g, '#a4604e', 0, 0, T, T);
-    rect(g, '#be7b5b54', 0, 1, T, 4);
-    rect(g, '#5f40394f', 0, 18, T, 6);
-    inkShape(g, shingleSeams, null, '#653e36');
-    inkShape(g, shingleGrain, null, '#d79c739f');
-    g.restore();
-  }
-  function drawRoofLayer(g, covered, left, right, top, bottom, s) {
-    for (let row = top; row < bottom; row++) for (let col = left; col < right; col++) {
-      const pos = row * W + col;
-      if (!covered[pos]) continue;
-      const mask = (!col || !covered[pos-1] ? 1 : 0) | (col === W-1 || !covered[pos+1] ? 2 : 0) |
-        (!covered[pos-W] ? 4 : 0) | (!covered[pos+W] ? 8 : 0);
-      illustration.roofEdge(g, col*T, row*T, mask, s.weather === 'cold');
-    }
   }
   function selectionEllipse(g, x, y, rx, ry, color) {
     g.save();
@@ -2410,15 +2414,17 @@
     g.lineWidth = 1.22;
     g.stroke();
   }
-  function drawSettler(g, c, x, y, frame, facing = 1, portrait = false, seated = false, lean = 0, chopping = false, layer = 'coat', illustrated = story()) {
+  function drawSettler(g, c, x, y, frame, facing = 1, portrait = false, seated = false, lean = 0, chopping = false, layer = 'coat', illustrated = story(), rig = null) {
     const look = c.appearance;
     const body = bodies[look.body];
     g.save();
     g.translate(x, y);
     if (!portrait) {
       g.scale(facing, 1);
-      if (story()) inkOval(g, '#18203945', 4 * facing, 4.5, 9.5, 3.4);
-      objectShadow(g, 0, 4, 8.6, 2.9);
+      if (!rig?.falling) {
+        if (story()) inkOval(g, '#18203945', 4 * facing, 4.5, 9.5, 3.4);
+        objectShadow(g, 0, 4, 8.6, 2.9);
+      }
       const step = frame ? Math.sin(frame) : 0;
       if (seated) {
         g.save(); g.translate(2, 2);
@@ -2428,7 +2434,10 @@
         g.translate(0, 3);
       } else {
         for (const [foot, tone] of [[-2.6, '#443530'], [2, '#6d4e3b']]) {
-          g.save(); g.translate(foot + step * foot, -Math.max(0, step * foot * .72));
+          const transfer = foot < 0 ? -.8 : .45;
+          g.save();
+          g.translate(foot + step * foot + transfer * (rig?.stride ?? 0),
+            transfer * (rig?.depth ?? 0) - Math.max(0, step * foot * .72) - (foot > 0 ? 1.65 * (rig?.lift ?? 0) : 0));
           g.rotate(step * foot * .18);
           if (c.apparel?.legs) illustration.apparel(g, c.apparel.legs.kind);
           else {
@@ -2437,6 +2446,18 @@
           }
           g.restore();
         }
+        if (c.bondage) {
+          const span=2.6+step*1.6;
+          g.lineCap='round';
+          g.beginPath(); g.moveTo(-span,3); g.quadraticCurveTo(0,8,span,3);
+          g.strokeStyle='#201e2a';g.lineWidth=2.4;g.stroke();
+          g.strokeStyle='#c2d5d8';g.lineWidth=1;g.stroke();
+          for (const x of [-span,span]) {
+            inkOval(g,'#28303f',x,2.4,2.5,1.8);
+            inkOval(g,'#a2bcc9',x,2.1,1.9,.8);
+          }
+        }
+        if (rig?.drop) g.translate(0,rig.drop);
         g.rotate(lean);
       }
     }
@@ -2447,6 +2468,7 @@
     if (c.apparel?.torso) illustration.apparel(g, c.apparel.torso.kind);
     else if (illustrated) illustration.mantle(g, outfit.coat, outfit.scarf, true);
     g.translate(.45, -12.1 + body.lift);
+    if (rig?.tilt) g.rotate(rig.tilt);
     g.scale(1.26, 1.28);
     drawCrewHead(g, c);
     if (c.apparel?.head) illustration.apparel(g, c.apparel.head.kind);
@@ -2628,8 +2650,8 @@
   const wolfFur = new Path2D('M-10-4l4-1.4m-2 2.7 3-1m1.6-.8 4-1.7M1-2l3-2m.5.2 2.7-2.2M12-6l3 1');
   const deerSpots = new Path2D('M-8-6.6l1.5-1m.5 1.8 1.2-.75m.8 1.5 1.1-.9m-4.3 2.5 1.1-.8m4.5-2.5 1.2-.65M6-9l2.2-2.6');
   const antlers = new Path2D('M8-16Q6.5-19.3 6-23.9l-2-2.4m2.7 5.7-3.5-1.5m6.6 5.1q1.6-3.7 2-7.3l3.2-2m-3.8 4 3.1-1');
-  function animalShape(g, kind, step, ink) {
-    objectShadow(g, 0, 4, kind === 'rabbit' ? 8.5 : 11, 2.3);
+  function animalShape(g, kind, step, ink, airborne = false) {
+    if (!airborne) objectShadow(g, 0, 4, kind === 'rabbit' ? 8.5 : 11, 2.3);
     if (kind === 'rabbit') {
       g.save();
       g.translate(0, -Math.abs(step) * 1.5);
@@ -2807,19 +2829,13 @@
     g.restore();
   }
   const openingMark = new Path2D('M-3.4-3.5L1-2.1 3.9-3.9 2.4-.2 4.1 2.9 .2 1.8-3.7 3.4-2.3-.1Z');
-  function drawAnimal(g, animal, x, y, timestamp, blend, ink, effects, reduced, layer, exposed) {
+  function drawAnimal(g, animal, x, y, blend, ink, track, reduced, layer, exposed) {
     const { kind } = animal;
     const step = reduced || animal.from === animal.pos ? 0 : Math.sin(blend * 2 * Math.PI);
-    const windup = effects.findLast(event => event.kind === 'windup' && event.actor === animal.id && timestamp - event.start < 370);
-    const hit = effects.findLast(event => (event.kind === 'counter' && event.attacker === animal.id ||
-      event.breach && event.actor === animal.id) && timestamp - event.start < 270);
-    const aim = hit?.pos ?? windup?.also[0];
+    const {aim,ready=0,drive=0,follow=0}=track?.attack ?? {};
     const face = aim !== undefined && aim % W !== animal.pos % W ? Math.sign(aim % W - animal.pos % W) :
       animal.facing ?? (animal.from === animal.pos || animal.pos % W >= animal.from % W ? 1 : -1);
     const angle = attackAngle(animal.pos, aim, face);
-    const strike = strikeMotion(hit, timestamp, reduced);
-    const ready = windup && !hit && !reduced ? Math.min(1, (timestamp - windup.start) / 160) : 0;
-    const reach = (kind === 'raider' ? 6 : 9) * strike - 3.2 * ready;
     const fleeing = animal.behavior === 'fleeing' && animal.from !== animal.pos;
     if (animal.threat) drawThreatMarker(g, x, y, animal, false);
     if (!reduced && animal.behavior === 'crossing' && animal.crossing) {
@@ -2829,17 +2845,21 @@
       y += Math.sin(angle) * lean;
     }
     if (kind === 'raider') {
-      x += Math.cos(angle) * reach;
-      y += Math.sin(angle) * reach;
-      drawSettler(g, animal, x, y, step, face, false, false, .24 * strike - .19 * ready, false, layer);
-      drawCombatWeapon(g, x, y, angle, ready, strike, face);
+      drawFighter(g,animal,x,y,step,face,angle,track,layer);
     } else {
+      const leap=kind==='wolf';
+      const parried=track?.attack?.event.blocked || track?.attack?.event.shield;
+      const reach=(parried ? 4.4 : leap ? 8 : 7)*drive-2.8*ready;
+      const rise=leap ? 5.2*Math.sin(drive*Math.PI*.86) : drive*.9;
+      const hurt=track?.hurt ?? 0;
       g.save();
-      g.translate(x + Math.cos(angle) * reach, y + Math.sin(angle) * reach - 3 * strike);
-      g.scale(face * (1 + .21 * strike - .12 * ready), 1 - .18 * ready + .09 * strike);
-      g.rotate(.16 * strike - .1 * ready);
+      const airborne=!!(ready || drive || follow || hurt);
+      if (airborne) objectShadow(g,x+Math.cos(angle)*reach,y+4+Math.sin(angle)*reach,10-rise*.68,2.4);
+      g.translate(x+Math.cos(angle)*reach,y+Math.sin(angle)*reach-rise+1.6*ready+.64*follow);
+      g.scale(face,1-.115*ready);
+      g.rotate((leap ? -.058 : .133)*drive + .13*ready - .16*follow - hurt*.21);
       if (kind === 'wolf' || kind === 'boar') g.scale(.87,.98);
-      animalShape(g, kind, step + strike * 1.8, ink);
+      animalShape(g,kind,step-drive*1.8+ready*.77,ink,airborne);
       g.restore();
     }
     if (fleeing) {
@@ -3570,60 +3590,95 @@
     drawCargo(g, s, c.carry, 0, 0, false, ink);
     g.restore();
   }
-  function recoil(actor, pos, kind, effects, timestamp, reduced) {
-    if (reduced || !effects.length) return [0, 0];
-    const impact = effects.findLast(event => event.actor === actor && event.pos === pos && event.kind === kind && timestamp - event.start < 340);
-    if (!impact?.also?.length) return [0, 0];
-    const origin = impact.also[0];
-    const age = timestamp - impact.start - (impact.sling ? 140 : 0);
-    if (age < 0 || age > 200) return [0, 0];
-    const power = (1 - age / 200) ** 2 * (impact.shield || impact.blocked ? 2 : 6);
-    return [Math.sign(pos % W - origin % W) * power, Math.sign(Math.floor(pos / W) - Math.floor(origin / W)) * power];
-  }
-  function strikeMotion(event, timestamp, reduced) {
-    if (!event || reduced) return 0;
-    const age = timestamp - event.start;
-    return age <= 68 ? Math.sin(age / 68 * Math.PI / 2) : Math.max(0, 1 - (age - 68) / 200) ** 2;
-  }
   function attackAngle(from, to, facing = 1) {
     if (to === undefined) return facing === -1 ? -Math.PI + .85 : -.85;
     return Math.atan2(Math.floor(to / W) - Math.floor(from / W), to % W - from % W);
   }
-  function drawCombatWeapon(g, x, y, angle, windup, thrust, facing, gear) {
-    if (gear === 'staff') {
-      gearMark(g, 'staff', x + facing * 6, y - 7 - windup * 2.5, .84, -1.27 + facing * (.4 * thrust - .33 * windup));
-      return;
+  // A combatant keeps the rear foot planted while the lead foot, torso,
+  // head and weapon follow slightly different curves.
+  function drawFighter(g,c,x,y,frame,facing,angle,track,layer) {
+    const {ready=0,drive=0,follow=0,step=0,spin=0,event}=track?.attack ?? {};
+    const guard=track?.guard ?? 0, hurt=track?.hurt ?? 0;
+    const dx=Math.cos(angle), dy=Math.sin(angle);
+    const sling=c.gear==='sling', staff=c.gear==='staff', pike=c.gear==='pike';
+    const ranged=sling && event?.sling!==false || staff && (event?.staff || event?.kind==='staffReady');
+    const reach=step*(ranged ? 1.8 : pike ? 5 : 4.2)-ready*1.9;
+    const bend=(.19*drive-.15*ready+.065*follow)*Math.abs(dx) + .09*guard + (track?.dx ?? 0)*.036*facing;
+    const rig={stride:reach*dx*facing, depth:reach*dy, lift:Math.sin(Math.PI*step),
+      drop:ready*1.25+follow*.95+hurt*.7+guard, tilt:-bend*.54-hurt*.11};
+    const px=x+dx*reach, py=y+dy*reach;
+    const armAngle=angle+facing*((pike ? -.29 : -1.32)*ready+(pike ? .08 : .5)*follow);
+    const extension=5+drive*3.1-ready*2.7;
+    const hx=px+dx*extension+facing*(1.9-1.6*drive+ready*(sling?5:1.5));
+    const hy=py-5+dy*extension+rig.drop-ready*4.8+follow*1.1;
+    const behind=dy<-.6 && !sling && !staff;
+    function paintArm() {
+      const elbowX=px+facing*(2-3*ready)+dx*drive*2, elbowY=py-2.2-ready*2.7+rig.drop;
+      g.save();
+      g.lineJoin=g.lineCap='round';
+      g.beginPath();
+      g.moveTo(px+facing*(3+5*bend),py-6+rig.drop);
+      g.lineTo(elbowX,elbowY); g.lineTo(hx,hy);
+      g.lineWidth=4.8; g.strokeStyle=contour; g.stroke();
+      g.lineWidth=2.7; g.strokeStyle=outfitFor(c)[layer]; g.stroke();
+      g.translate(hx,hy);
+      if (staff) {
+        const a=-Math.PI/2+facing*(.15-.43*ready+.88*drive);
+        gearMark(g,'staff',0,0,.92,a);
+        if (ready) inkOval(g,'#acffdbab',8*Math.cos(a),8*Math.sin(a),2.3+ready,2.3+ready);
+      } else if (sling) {
+        const a=angle+facing*(-2.6*ready+.88*follow+spin);
+        g.rotate(a);
+        g.beginPath(); g.moveTo(0,0); g.quadraticCurveTo(4,-2,8.5,-1);
+        g.quadraticCurveTo(6,1.9+3*drive,0,.5);
+        g.lineWidth=2.5; g.strokeStyle=contour; g.stroke();
+        g.lineWidth=1.1; g.strokeStyle='#edbf86'; g.stroke();
+        inkOval(g,'#976443',8.4,-.8,2.6,1.55,true);
+        if (drive<.93 && follow<.03) inkOval(g,'#b3c9cc',8.3,-1.7,1.65,1.4,true);
+      } else {
+        g.rotate(armAngle);
+        const length=pike ? 15+8*drive*Math.min(1,(event?.motion.distance ?? 1)-1) : 6;
+        const tail=pike ? length-30 : -3.1;
+        rect(g,contour,tail,-1.45,length-tail,2.9);
+        rect(g,'#cb8e55',tail+.7,-.63,length-tail-.7,1.26);
+        rect(g,'#ffe19a',length-3,-1.05,1.6,2.1);
+        g.translate(length,0);
+        inkShape(g,pikeTip,'#e1eeec');
+        poly(g,'#7795ac',0,0,[[-1,0],[3.3,0],[-1.4,1.75]]);
+      }
+      g.restore();
+      inkOval(g,complexion[c.appearance.skin],hx,hy,1.9,1.7,true);
     }
-    if (gear === 'sling') {
-      const swing = angle + facing * (windup * -1.7 + thrust * 1.15);
-      gearMark(g, 'sling', x + 5 * Math.cos(swing), y - 6 + 3 * Math.sin(swing), 1 + windup * .14, swing);
-      return;
+    if (behind) paintArm();
+    drawSettler(g,c,px,py,frame,facing,false,false,bend,true,layer,story(),rig);
+    if (!behind) paintArm();
+    if (c.gear==='buckler') {
+      const a=track?.guardAngle ?? angle;
+      gearMark(g,'buckler',px+facing*3.8+Math.cos(a)*guard*5,py-3.5+guard*(4*Math.sin(a)-3),.82+.24*guard);
     }
-    g.save();
-    g.translate(x + Math.cos(angle) * 3, y - 6 + Math.sin(angle) * 2);
-    g.rotate(angle - .55 * windup * facing);
-    const reach = gear === 'pike' ? 15 + thrust * 7 : 9 + thrust * 4;
-    rect(g, '#3d3028', -2, -1.3, reach + 2, 2.6);
-    rect(g, '#bd8b5d', -2, -.5, reach + 2, 1);
-    if (gear === 'pike') {
-      g.translate(reach, 0);
-      inkShape(g, pikeTip, '#c0d7cf');
-    } else poly(g, '#d7d3bf', reach, 0, [[-2,-2],[4,0],[-2,2]]);
-    g.restore();
   }
-  function drawFallenAnimal(g, event, timestamp, reduced, ink) {
-    const age = (timestamp - event.start - (event.sling ? 140 : 0)) / 500;
-    if (reduced || age < 0 || age >= 1) return;
-    const { kind, facing } = event.fallen;
-    const angle = attackAngle(event.also[0], event.pos);
-    const offset = 8 * Math.min(1, age * 3);
+
+  function drawFallenAnimal(g,event,timestamp,reduced,ink,layer) {
+    if (reduced || event.motion.still) return;
+    const t=Battle.sinceHit(event,timestamp);
+    if (t>465) return;
+    const {kind,facing}=event.fallen;
+    const {angle}=event.motion;
+    const fall=Battle.ease(t/280), kick=Battle.ease(t/157);
+    const raider=kind==='raider';
+    const x=event.pos%W*T+12, y=Math.floor(event.pos/W)*T+15;
     g.save();
-    g.globalAlpha = Math.min(1, (1 - age) * 2);
-    g.translate(event.pos % W * T + 12 + Math.cos(angle) * offset,
-      Math.floor(event.pos / W) * T + 15 + Math.sin(angle) * offset - 5 * Math.sin(Math.min(1, age * 2) * Math.PI));
-    g.rotate(facing * Math.min(1, age * 2.6) * 1.45);
-    g.scale(facing, 1);
-    animalShape(g, kind, 0, ink);
+    g.globalAlpha*=1-Battle.ease((t-205)/255);
+    objectShadow(g,x,y+4,10,2.6);
+    g.translate(x+Math.cos(angle)*kick*5,y+Math.sin(angle)*kick*5-3*Math.sin(kick*Math.PI));
+    g.rotate((Math.sign(Math.cos(angle)) || facing)*fall*(raider?1.39:1.04));
+    if (raider && event.fallen.appearance) {
+      drawSettler(g,event.fallen,0,0,0,facing,false,false,0,false,layer,story(),{falling:true});
+    } else if (!raider) {
+      g.scale(facing,1);
+      if (kind==='wolf'||kind==='boar') g.scale(.87,.98);
+      animalShape(g,kind,0,ink,true);
+    }
     g.restore();
   }
   const impactStar = new Path2D('M-10 0L-3-1-4-7 0-3 6-7 4-2 10 0 4 2 6 6 1 4-3 8-3 2Z');
@@ -3643,90 +3698,102 @@
     if (role === 'tank') inkShape(g, shieldRivet, '#fff0bd', null);
     g.restore();
   }
-  function drawCombatImpact(g, event, x, y, angle, progress, color, reduced) {
+  function drawFlight(g,e,time,x,y) {
+    const m=e.motion;
+    const shiftX=x-(m.to%W*T+12), shiftY=y-(Math.floor(m.to/W)*T+11);
+    const sample=lag=>Battle.flightPoint(e,time,T,lag,shiftX,shiftY);
+    const tail=sample(.24), mid=sample(.12), head=sample(0);
     g.save();
-    g.translate(x, y);
-    g.rotate(angle);
-    g.globalAlpha = (1 - progress) ** 1.4;
-    if (event.shield || event.blocked) {
-      g.translate(-2 - progress * 4, 0);
-      inkShape(g, blockShield, '#bcd9d6', '#324b4c');
-      inkOval(g, '#eef7d9', 0, -1.5, 1.55, 1.65, true);
-    } else if (event.critical || event.staggers) {
-      const spread = reduced ? .7 : .62 + .48 * progress;
-      g.scale(spread, spread);
-      inkShape(g, impactStar, color, '#402a27');
+    g.translate(m.from%W*T+12,Math.floor(m.from/W)*T+9);
+    const ink=e.staff?'#7affd9':'#ffd888';
+    const trail=g.createLinearGradient(tail.x,tail.y,head.x,head.y);
+    trail.addColorStop(0,ink+'00'); trail.addColorStop(1,ink);
+    g.strokeStyle=trail; g.lineCap='round'; g.lineWidth=e.staff ? 3.4 : 2.45;
+    g.beginPath(); g.moveTo(tail.x,tail.y); g.quadraticCurveTo(mid.x,mid.y,head.x,head.y); g.stroke();
+    if (e.staff) inkOval(g,'#93f5ca40',head.x,head.y,5.1,5.1);
+    else inkOval(g,'#392b3555',head.x,head.ground+10,2.4,1.1);
+    inkOval(g,e.staff?'#e1ffea':'#aec2cc',head.x,head.y,2.5,2.2,true);
+    inkOval(g,'#fff7d9',head.x-.65,head.y-.75,1,.7);
+    g.restore();
+  }
+
+  function drawCombatImpact(g,e,x,y,time,reduced) {
+    const m=e.motion, t=Battle.sinceHit(e,time);
+    const still=reduced || m.still;
+    if (m.prep) return;
+    if (t<0) {
+      if (!still && (e.staff || e.sling) && Battle.age(e,time)>=m.release) drawFlight(g,e,time,x,y);
+      return;
     }
-    if (!reduced && (event.critical || event.staggers)) for (const [i, dy] of [-7, -3, 5, 9].entries()) {
-      poly(g, i % 2 ? '#f2d69f' : color, 3 + progress * (9 + i * 2), dy * (.6 + progress),
-        [[-2.8,0],[1,-.8],[3,.6],[-.65,1.3]]);
+    const block=e.shield || e.blocked, heavy=e.critical || e.staggers || e.breach;
+    if (t>340 || e.staff) return;
+    const color=block?'#a1f2ff':heavy?'#ffbf5d':'#ffe6ae';
+    const p=still ? .18 : t/340;
+    g.save();
+    if (!still) g.globalAlpha*=1-Battle.ease((t-70)/265);
+    if (e.protector!==undefined) {
+      const px=e.protector%W*T+12, py=Math.floor(e.protector/W)*T+10;
+      g.strokeStyle=color; g.lineWidth=1.5;
+      g.beginPath(); g.moveTo(px,py); g.lineTo(x,y); g.stroke();
+      gearMark(g,'buckler',px,py,.82);
+    }
+    // Place the flash on the near edge of the silhouette, clear of the face.
+    const edge=block ? 10 : 6;
+    g.translate(x-edge*Math.cos(m.angle),y-2-edge*Math.sin(m.angle));
+    if (block) {
+      const scale=1+.28*Math.sin(Math.PI*Math.min(1,p*2));
+      g.save(); g.scale(scale,scale);
+      inkShape(g,blockShield,'#68a7bb','#183349');
+      inkShape(g,shieldRivet,'#fff2c6',null);
+      g.restore();
+    }
+    g.rotate(m.angle);
+    if (!block) {
+      const pop=(heavy ? .97 : .56)*(1+.22*Math.sin(Math.PI*Math.min(1,p*4)));
+      g.save();
+      g.globalAlpha*=1-Battle.ease((p-.14)/.45);
+      g.scale(pop,pop);
+      inkShape(g,impactStar,color,'#6f3726');
+      g.scale(.56,.56);
+      inkShape(g,impactStar,'#fffef1',null);
+      g.restore();
+    }
+    if (!still) {
+      const spread=1-(1-p)**3;
+      for (let i=0;i<(heavy?7:4);i++) {
+        const heading=(i%2 ? 1 : -1)*(.59+(i%3)*.65);
+        const length=(heavy?15:10)+(i*7%5);
+        const tip=length*spread+3;
+        g.save();
+        g.rotate(heading);
+        if (e.breach) {
+          g.translate(tip,p*p*6); g.rotate(3*p+i);
+          rect(g,'#6a422d',-2,-1.25,4,2.5); rect(g,'#f1bd74',-1.6,-.6,3.3,1.3);
+        } else {
+          poly(g,i%2?color:'#fff9d6',tip,0,[[0,0],[-2,-.89],[-6*(1-p),0],[-2,.89]]);
+        }
+        g.restore();
+      }
     }
     g.restore();
   }
-  // Simulation time is deliberately slow. Let a perk flash last about a
-  // second on screen, starting after any projectile has reached its target.
+
   function signalAge(event, timestamp) {
-    const delay = event.sling || event.staff ? 140 : 0;
-    return (timestamp - event.start - delay) / C.gameTimeScale;
+    return event.motion ? Battle.sinceHit(event,timestamp) : (timestamp-event.start)/C.gameTimeScale;
   }
-  function drawWorkEffect(g, event, timestamp, reduced) {
+  function drawWorkEffect(g, event, timestamp, reduced, point) {
     const { kind, pos, also, start } = event;
     const age = timestamp - start;
-    const x = pos % W * T + 12, y = Math.floor(pos / W) * T + 11;
+    const x = point?.x ?? pos % W * T + 12, y = point?.y ?? Math.floor(pos / W) * T + 11;
     const signal = ColonyAbilities.signal(event);
     if (signal) ColonyAbilities.burst(g, signal, event, x, y, signalAge(event,timestamp), reduced);
-    if (kind === 'learned') return;
-    if (kind === 'staffReady' || event.staff || kind === 'challenge') {
-      g.save();
-      const progress = Math.min(1, age / 360);
-      g.globalAlpha = 1 - progress;
-      if (event.staff && !reduced) {
-        const from = also[0], ox = from % W * T + 12, oy = Math.floor(from / W) * T + 6;
-        const travel = Math.min(1, age / 160), tail = Math.max(0, travel - .45);
-        const lightX = mix(ox, x, travel), lightY = mix(oy, y, travel);
-        g.strokeStyle = '#b7dec0'; g.lineWidth = 1.4;
-        g.beginPath(); g.moveTo(mix(ox, x, tail), mix(oy, y, tail)); g.lineTo(lightX, lightY); g.stroke();
-        inkOval(g, '#e4efd0', lightX, lightY, 2.4, 1.9, true);
-      }
-      if (kind === 'staffReady') inkOval(g, '#d6e5bb', x + 5, y - 10, 2.25, 2.4, true);
-      else if (event.staff && (reduced || age >= 140)) {
-        drawTacticalMark(g, x, y - 11 - (reduced ? 0 : progress * 4), 'heal');
-      }
-      g.restore();
+    if (event.motion) {
+      drawCombatImpact(g,event,x,y,timestamp,reduced);
       return;
     }
-    const color = event.shield || event.blocked ? '#b9dade' : event.staggers ? '#f5ca8f' : sparks[kind];
+    if (kind === 'learned' || kind === 'challenge') return;
+    const color = sparks[kind];
     g.save();
-    const combat = event.breach || ['windup', 'meleeHit', 'counter'].includes(kind);
-    const contactAge = age - (event.sling && !reduced ? 140 : 0);
-    // Normal attacks read through anticipation, motion and recoil alone.
-    if (combat && kind !== 'windup' && (event.critical || event.staggers || event.shield || event.blocked) &&
-        contactAge >= 0 && contactAge < 280) {
-      drawCombatImpact(g, event, x, y, attackAngle(also[0], pos), contactAge / 280, color, reduced);
-    }
-    if (event.shield && age < 280) {
-      g.globalAlpha = 1 - age / 280;
-      g.strokeStyle = color;
-      if (event.protector !== undefined) {
-        const px = event.protector % W * T + 12, py = Math.floor(event.protector / W) * T + 10;
-        g.lineWidth = 1.25;
-        g.beginPath(); g.moveTo(px, py); g.lineTo(x, y + 1); g.stroke();
-        gearMark(g, 'buckler', px, py, .8);
-      }
-    }
-    if (event.sling && age < 170 && !reduced) {
-      const from = also[0], ox = from % W * T + 12, oy = Math.floor(from / W) * T + 8;
-      const step = Math.min(1, age / 140), tail = Math.max(0, step - .27);
-      const height = t => Math.sin(Math.PI * t) * Math.min(15, Math.hypot(x - ox, y - oy) / 5);
-      const px = mix(ox, x, step), py = mix(oy, y, step) - height(step);
-      g.strokeStyle = '#f2e2b6';
-      g.globalAlpha = 1 - age / 270;
-      g.lineWidth = 1.8;
-      const center = (step + tail) / 2;
-      g.beginPath(); g.moveTo(mix(ox, x, tail), mix(oy, y, tail) - height(tail));
-      g.quadraticCurveTo(mix(ox, x, center), mix(oy, y, center) - height(center) - 1.1, px, py); g.stroke();
-      inkOval(g, '#e0e2cd', px, py, 2.3, 1.8, true);
-    }
     if (!reduced && !event.axe && ['hit', 'doubleHit', 'crit', 'fell'].includes(kind)) {
       for (const delay of kind === 'doubleHit' ? [0, 145] : [0]) {
         const t = (age - delay) / 185;
@@ -3767,7 +3834,7 @@
       }
     }
     const t = age / 490;
-    if (!signal && !reduced && !combat && t < 1 && (!event.axe || kind === 'wood' || kind === 'bonus')) {
+    if (!signal && !reduced && t < 1 && (!event.axe || kind === 'wood' || kind === 'bonus')) {
       g.globalAlpha = 1 - t;
       for (let n = 0; n < (event.label ? 8 : 3); n++) {
         const angle = n * 2.4;
@@ -3776,7 +3843,7 @@
       }
     }
     g.globalAlpha = Math.max(0, 1 - age / 700);
-    if (also?.length && !combat) {
+    if (also?.length) {
       g.strokeStyle = color;
       for (const near of also) {
         const nx = near % W * T + 12, ny = Math.floor(near / W) * T + 11;
@@ -3789,18 +3856,40 @@
     }
     g.restore();
   }
-  function drawEffectLabels(g, canvas, view, effects, timestamp, reduced) {
+  function drawEffectLabels(g, canvas, view, effects, timestamp, reduced, tracks) {
     const labels = [];
     g.save();
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '700 12px system-ui';
     for (const event of effects) {
       const signal = ColonyAbilities.signal(event);
+      const point=tracks.get(event.motion?.target)?.point;
+      const cx=point?.x ?? event.pos%W*T+12, topY=point ? point.y-11 : Math.floor(event.pos/W)*T;
+      if (!signal && event.motion && !event.motion.prep && (event.damage || event.blocked)) {
+        const age=Battle.sinceHit(event,timestamp);
+        if (age<0 || age>815 || view.scale<.67) continue;
+        const x=view.x+cx*view.scale;
+        const lift=reduced || event.motion.still ? 0 : 17*Battle.ease(age/610);
+        const top=event.motion.target?.startsWith('animal/') ? 25 : 16;
+        let y=view.y+(topY-top)*view.scale-10-lift;
+        if (x<0 || x>canvas.width || y<0 || y>canvas.height) continue;
+        for (const box of labels) if (x+16>box.left && x-16<box.right && Math.abs(y-box.y)<16) y=box.y-17;
+        if (y<9) continue;
+        labels.push({left:x-16,right:x+16,y});
+        const text=event.blocked?'Блок':'−'+event.damage;
+        g.save();
+        g.lineJoin='round'; g.lineWidth=3.5; g.strokeStyle='#271f29';
+        g.font='800 14px system-ui'; g.globalAlpha=1-Battle.ease((age-490)/325);
+        g.fillStyle=event.blocked || event.shield?'#a8f4ff':event.kind==='counter'?'#ff9880':'#ffe8b1';
+        g.strokeText(text,x,y); g.fillText(text,x,y);
+        g.restore();
+        continue;
+      }
       if (signal) {
         const age = signalAge(event,timestamp);
         const duration = event.kind === 'learned' ? 1800 : 1520;
         if (age < 0 || age > duration) continue;
-        const x = view.x + (event.pos % W * T + 12) * view.scale;
-        let y = view.y + (Math.floor(event.pos / W) * T - 13) * view.scale - 14;
+        const x = view.x + cx * view.scale;
+        let y = view.y + (topY - 13) * view.scale - 14;
         if (x < 0 || x > canvas.width || y < -40 || y > canvas.height) continue;
         const width = Math.min(canvas.width - 6, Math.ceil(g.measureText(signal.label).width) + (event.linked ? 44 : 30));
         const left = Math.max(3, Math.min(canvas.width - width - 3, x-width/2));
@@ -4059,7 +4148,7 @@
     for (let row = Math.max(0, top - 3); row < Math.min(H, bottom + 3); row++) {
       for (let col = Math.max(0, left - 3); col < Math.min(W, right + 3); col++) {
         const pos = row * W + col, type = s.tiles[pos].type;
-        if ((type !== 'lamp' && type !== 'stove') || !canSee(pos)) continue;
+        if ((type !== 'lamp' && !C.isLit(s.tiles[pos])) || !canSee(pos)) continue;
         const lamp = type === 'lamp', pulse = .026 * Math.sin(flamePhase(time, pos, reduced));
         sources.push({ x: col * T + 12, y: row * T + 9, radius: lamp ? 86 : 63,
           power: (lamp ? .98 : .88) + pulse });
@@ -4358,6 +4447,7 @@
     const sight = C.vision(s);
     const canSee = pos => !sight || sight.visible[pos];
     if (sight) effects = effects.filter(event => canSee(event.pos));
+    const tracks = Battle.tracks(effects,timestamp,reduced);
     const tacticalIds = tactic ? new Set(tactic.targets.map(actor => actor.id)) : null;
     const combatFocus = s.colonists.find(c => c.id === selected)?.combatFocus;
     const illustratedSky = story() && lighting && !lowDetail;
@@ -4560,6 +4650,21 @@
           addLight(x+5,y,20,.54);
         }
       }
+      if ((tile.forPrisoners || tile.medical !== undefined) && canSee(pos)) {
+        const x=col*T+19, y=row*T+5;
+        inkOval(g,'#1b2c39',x,y,4.7,4.7,true);
+        if (C.medicalBed(tile)) {
+          rect(g,'#ffc4ac',x-3,y-1,6,2);
+          rect(g,'#ffc4ac',x-1,y-3,2,6);
+        } else {
+          rect(g,'#ffe7c0',x-3,y-1,6,2);
+        }
+        if (tile.forPrisoners) {
+          const offset=C.medicalBed(tile)?-9:0;
+          rect(g,'#263242',x-4+offset,y-3,8,6);
+          for (const n of [-2,0,2]) rect(g,'#ffb34e',x+offset+n-.6,y-3,1.2,6);
+        }
+      }
       if ((tile.type === 'heater' || tile.type === 'cooler') && canSee(pos)) {
         const hot = tile.type === 'heater', x = col*T+12, y = row*T+13;
         g.save();
@@ -4588,7 +4693,7 @@
           g.restore();
         }
       }
-      const brazier = tile.type === 'stove';
+      const brazier = C.isLit(tile);
       if (tile.type === 'lamp' || brazier) {
         const lx = col * T + 12, ly = row * T + 7;
         const phase = flamePhase(ambientTime, pos, reduced);
@@ -4603,7 +4708,8 @@
           if (!illustratedSky) lampGlow(g, lx, ly, lightingPass ? 21 : 31, (lightingPass ? .4 : .66) * strength);
           addLight(lx, ly, illustratedSky ? 20 : brazier ? 48 : 66, .33 + .59 * strength);
         }
-        paintFlames(g, lx, ly + (brazier ? 2 : -1), phase, brazier ? .42 : .22);
+        if (tile.type === 'hearth') paintFlames(g,lx-1,ly+8,phase,tile.fireMode === 'high' ? .48 : .34);
+        else paintFlames(g, lx, ly + (brazier ? 5 : -1), phase, brazier ? .7 : .22);
       }
       if (tile.type === 'spring' && ambientMotion) {
         const x = pos % W * T + 8, y = Math.floor(pos / W) * T + 11;
@@ -4683,15 +4789,27 @@
         inkOval(g, '#fff3c9', x - 2, y - 13, 1.4, 1.4);
       }
     }
+    for (const entry of s.valley?.prisoners ?? []) {
+      const {pos,person}=entry;
+      if (entry.status!=='captive' || !visibleTile(pos) || !canSee(pos)) continue;
+      const x=pos%W*T+12, y=Math.floor(pos/W)*T+15;
+      actors.push({x,y,draw(){
+        if (entry.bed===pos) drawSleepingSettler(g,s,person,x,y,timestamp,ink,reduced,lowDetail);
+        else drawSettler(g,person,x,y,0,1,false,true,0,false,layer);
+        inkOval(g,'#f3b84d',x+8,y-10,3.2,3.2,true);
+        g.fillStyle='#522d30';g.fillRect(x+6.6,y-11.8,1,3.6);g.fillRect(x+8.5,y-11.8,1,3.6);
+      }});
+    }
     for (const { person, color, raider, courier, prisoner, pos } of visitors) {
       if (raider) continue; // Already drawn by the raid actor at its current position.
       if ((courier || prisoner) && combatFocus === C.personFocus(person.id) && visibleTile(pos)) {
         drawTacticalMark(g, pos%W*T+19, Math.floor(pos/W)*T+18, 'damage', .9);
       }
       if (prisoner) {
-        if (!visibleTile(pos)) continue;
+        if (!visibleTile(pos) || effects.some(e=>e.pos===pos && e.fallen?.kind==='raider' && !reduced &&
+          !e.motion.still && Battle.sinceHit(e,timestamp)<275)) continue;
         const x = pos % W * T + 12, y = Math.floor(pos / W) * T + 15;
-        actors.push({ y, draw() {
+        actors.push({ x, y, draw() {
           if (person.id === selected) selectionEllipse(g, x, y + 3, 10, 5, '#f7c481');
           g.save();
           g.translate(x, y);
@@ -4703,7 +4821,7 @@
         if (lowDetail || !visibleTile(pos)) continue;
         const [col, row] = C.settlerPoint(s, person, blend);
         const x = col * T + 12, y = row * T + 15, face = C.settlerFacing(person);
-        actors.push({ y, draw() {
+        actors.push({ x, y, draw() {
           if (person.id === selected) selectionEllipse(g, x, y + 3, 8, 4, '#f7c481');
           drawSettler(g, person, x, y, reduced || person.from === pos ? 0 : blend * Math.PI * 2,
             face, false, false, 0, false, layer);
@@ -4713,11 +4831,14 @@
     }
     for (const animal of animals) {
       if (!canSee(animal.pos) || lowDetail && !animal.threat) continue;
-      const [dx, dy] = recoil(animal.id, animal.pos, 'meleeHit', effects, timestamp, reduced);
+      const track=tracks.get(Battle.beast(animal.id));
+      const {dx=0,dy=0}=track ?? {};
       const x = ((animal.from % W) * (1 - blend) + animal.pos % W * blend) * T + 12 + dx;
       const y = (Math.floor(animal.from / W) * (1 - blend) + Math.floor(animal.pos / W) * blend) * T + 15 + dy;
+      // Follow the rendered target between ticks, before applying recoil.
+      if (track) track.point={x:x-dx,y:y-dy-4};
       if (x < left * T || x > right * T || y < firstRow * T || y > lastRow * T) continue;
-      actors.push({ y, draw() {
+      actors.push({ x, y, draw() {
         if (animal.id === selectedAnimal || animal.settler !== undefined && animal.settler === selected || objectSelection?.animals?.has(animal.id)) selectionEllipse(g, x, y + 3, 12, 5, '#f7c481');
         const targetMark = tactic?.role !== 'heal' && tacticalIds?.has(animal.id) ? tactic.role : null;
         const orderMark = animal.id === combatFocus ? 'damage' : animal.challengeUntil > s.tick ? 'tank' : null;
@@ -4736,50 +4857,49 @@
           g.stroke();
           g.restore();
         }
-        drawAnimal(g, animal, x, y, timestamp, blend, ink, effects, reduced, layer, animal.openUntil > s.tick);
+        drawAnimal(g, animal, x, y, blend, ink, track, reduced, layer, animal.openUntil > s.tick);
         if (targetMark) drawTacticalMark(g, x + 7, y + 3, targetMark, .9);
         else if (orderMark) drawTacticalMark(g, x, y - 21, orderMark);
       } });
     }
-    for (const event of effects) if (event.fallen) {
-      actors.push({ y: Math.floor(event.pos / W) * T + 15, draw: () => drawFallenAnimal(g, event, timestamp, reduced, ink) });
+    for (const event of effects) if (event.fallen && event.motion && !lowDetail) {
+      actors.push({ x: event.pos%W*T+12, y: Math.floor(event.pos / W) * T + 15, draw: () => drawFallenAnimal(g, event, timestamp, reduced, ink, layer) });
     }
     for (const c of [...crew, ...outsiders.keys()]) {
       const motion = C.settlerMotion(s, c, blend);
       const [col, row] = motion.point;
       if (!visibleTile(c.pos) && !visibleTile(c.from)) continue;
       const work = activeWork.get(c.id);
-      const [rx, ry] = recoil(c.id, c.pos, 'counter', effects, timestamp, reduced);
+      const track=tracks.get(Battle.person(c.id));
       const hunting = c.task?.job === 'hunt';
-      const windup = effects.findLast(event => event.kind === 'windup' && event.pos === c.pos && event.actor === c.id &&
-        timestamp - event.start < 370);
-      const hit = effects.findLast(event => event.kind === 'meleeHit' && event.attacker === c.id && event.also[0] === c.pos &&
-        timestamp - event.start < 270);
       const staffWindup = c.staffCast?.at !== undefined && crew.find(person => person.id === c.staffCast.recipient);
-      const staffHit = c.gear === 'staff' && effects.findLast(event => event.staff && event.actor === c.id &&
-        event.also[0] === c.pos && timestamp - event.start < 270);
       const hostile = c.defense && animals.find(animal => c.defense.target === undefined ?
         C.activeHostile(animal) && C.distance(c.pos, animal.pos) <= 1 :
         animal.id === c.defense.target && C.attackableHostile(animal));
       const activeHunt = hunting && !c.task.path.length;
-      const combatTarget = staffHit?.pos ?? staffWindup?.pos ?? hit?.pos ?? windup?.also[0] ?? hostile?.pos ??
+      const combatTarget = track?.attack?.aim ?? staffWindup?.pos ?? hostile?.pos ??
         (activeHunt || c.task?.job === 'engage' ? c.task.pos : undefined);
       const partner = c.task?.job === 'leisure' && c.task.partner !== undefined ?
         crew.find(p => p.id === c.task.partner)?.pos : undefined;
       const station = work && (work.motion === 'block' || work.motion === 'steam') ? C.buildingCells(s, work.pos) : null;
-      const facing = motion.moving ? motion.facing :
+      const facing = motion.moving && !track?.attack ? motion.facing :
         C.settlerFacing(c, combatTarget ?? station?.[Math.floor(station.length / 2)] ?? work?.pos ?? partner);
       const angle = attackAngle(c.pos, combatTarget, facing);
-      const thrust = strikeMotion(hit, timestamp, reduced);
-      const preparing = (activeHunt && (c.task.huntReady || c.task.swingAt !== undefined)) ||
-        (hostile && c.defense.swingAt <= s.tick + (c.defense.ranged ? 2 : 1));
-      const drawBack = !hit && !reduced && (windup || preparing) ? .5 + .5 * blend : 0;
-      const lean = thrust * (hit?.sling ? 2 : 7) - drawBack * 3.8;
-      const x = col * T + 12 + rx + Math.cos(angle) * lean;
-      const y = row * T + 15 + ry + Math.sin(angle) * lean;
-      actors.push({ y, draw() {
+      const x = col * T + 12 + (track?.dx ?? 0);
+      const y = row * T + 15 + (track?.dy ?? 0);
+      if (track) track.point={x:col*T+12,y:row*T+11};
+      actors.push({ x, y, draw() {
         if (c.id === selected || group?.has(c.id)) {
           selectionEllipse(g, x, y + 3, 8, 4, '#f7c481');
+        }
+        if (c.casualty && track?.contact < 270) {
+          const fall=Battle.ease(track.contact/280);
+          g.save();
+          g.translate(x-facing*fall*4,y-fall*2);
+          g.rotate(fall*facing*1.41);
+          drawSettler(g,c,0,0,0,facing,false,false,0,false,layer,story(),{falling:true});
+          g.restore();
+          return;
         }
         if (c.casualty) {
           if (crew.some(person => person.task?.job === 'rescue' && person.task.carrying && person.task.patient === c.id)) return;
@@ -4801,19 +4921,21 @@
           const seated = eating && !c.task.ground && s.tiles[c.pos].type === 'bench' && s.tiles[c.task.pos].type === 'table';
           const swing = work && !reduced && blend < .44 ? Math.sin(Math.PI * blend / .55) : 0;
           const frame = motion.moving && !reduced ? motion.phase * 4 * Math.PI : 0;
-          const chopping = work?.motion === 'wood' && !reduced && !hit && !windup;
-          const workLean = chopping ? axePose(blend, work.strike).lean :
-            work?.motion === 'block' && !reduced ? .18 * Math.sin((blend-.35)*Math.PI*2) :
-            work?.motion === 'build' && !reduced ? hammerPose(blend).lean : -.13 * swing;
-          drawSettler(g, c, x, y, frame, facing, false, seated, .26 * thrust - .21 * drawBack + workLean, chopping, layer);
-          const armed = hit || windup || hunting || c.defense || c.task?.job === 'engage' || c.task?.job === 'guard' || c.patrol !== undefined;
-          if (armed) drawCombatWeapon(g, x, y, angle, staffWindup && !reduced ? .9 : drawBack,
-            staffHit ? strikeMotion(staffHit, timestamp, reduced) : thrust, facing, c.gear);
-          if (c.gear === 'buckler') gearMark(g, c.gear, x + facing * (armed ? 5 : 4), y - 3, armed ? .8 : .62);
-          else if (c.gear === 'pike' && !armed) gearMark(g, c.gear, x + facing * 7, y - 5, .94, -Math.PI/2 + .31 * facing);
-          else if (c.gear === 'sling' && !armed) gearMark(g, c.gear, x + facing * 5, y - 3, .87);
-          else if (c.gear === 'staff' && !armed) gearMark(g, c.gear, x + facing * 7, y - 6, .92, -Math.PI/2 + .18 * facing);
-          if (!hit && !windup) workTool(g, c, x, y, swing, facing, work, blend, reduced, layer);
+          const armed = track?.attack || track?.guard || staffWindup || hunting || c.defense ||
+            c.task?.job === 'engage' || c.task?.job === 'guard' || c.patrol !== undefined;
+          if (armed) drawFighter(g,c,x,y,frame,facing,angle,track,layer);
+          else {
+            const chopping = work?.motion === 'wood' && !reduced;
+            const workLean = chopping ? axePose(blend, work.strike).lean :
+              work?.motion === 'block' && !reduced ? .18 * Math.sin((blend-.35)*Math.PI*2) :
+              work?.motion === 'build' && !reduced ? hammerPose(blend).lean : -.13 * swing;
+            drawSettler(g,c,x,y,frame,facing,false,seated,workLean+(track?.dx ?? 0)*.05*facing,chopping,layer);
+            if (c.gear === 'buckler') gearMark(g,c.gear,x+facing*4,y-3,.62);
+            else if (c.gear === 'pike') gearMark(g,c.gear,x+facing*7,y-5,.94,-Math.PI/2+.31*facing);
+            else if (c.gear === 'sling') gearMark(g,c.gear,x+facing*5,y-3,.87);
+            else if (c.gear === 'staff') gearMark(g,c.gear,x+facing*7,y-6,.92,-Math.PI/2+.18*facing);
+          }
+          if (!track?.attack) workTool(g, c, x, y, swing, facing, work, blend, reduced, layer);
           if (c.carry && !['steam','block'].includes(work?.motion) || c.task?.job === 'install' && c.task.moving) {
             if (c.carry) drawHeldCargo(g, s, c, x, y + (seated ? 3 : 0), facing, eating, timestamp, reduced, ink);
             else drawCargo(g, s, { key: 'boxedFurniture' }, x + facing * 7, y - 4, false, ink);
@@ -4852,7 +4974,20 @@
         }
       } });
     }
-    if (roofOverlay) drawRoofLayer(g, roofOverlay, left, right, firstRow, lastRow, s);
+    if (roofOverlay) {
+      const editingRoof=C.buildLayer(placing)==='roof';
+      ColonyRoofs.draw(g,s,C,illustration,roofOverlay,bounds,view,terrainRevision,actors,{
+        edit:placing || showAllStockpiles || beauty || temperature || zone || reinstall || penPreview,
+        target,canSee,daylight:s.tick>4 ? daylight : 1,time:ambientMotion && !reduced ? ambientTime : 0
+      });
+      if (editingRoof) {
+        g.save();
+        g.lineWidth=2;
+        outlineArea(g,pos=>roofOverlay[pos],left,right,firstRow,lastRow);
+        g.strokeStyle='#c9fff1'; g.lineWidth=1; g.stroke();
+        g.restore();
+      }
+    }
     actors.sort((a, b) => a.y - b.y);
     for (const actor of actors) actor.draw();
     if (s.weather === 'fog' || s.weather === 'cold') {
@@ -4883,7 +5018,7 @@
     }
     for (const event of effects) {
       if (event.kind === 'lightning') drawLightning(g, event, timestamp, -mapY / view.scale, reduced);
-      else drawWorkEffect(g, event, timestamp, reduced);
+      else drawWorkEffect(g, event, timestamp, reduced, tracks.get(event.motion?.target)?.point);
     }
     if (!lowDetail) for (const c of [...crew, ...outsiders.keys()]) {
       if (c.task?.job !== 'leisure' || !visibleTile(c.pos) || !canSee(c.pos)) continue;
@@ -4964,7 +5099,7 @@
     }
     if (beauty?.reading && visibleTile(beauty.pos)) drawBeautyFocus(g, view, beauty.pos, beauty.reading.cells, beauty.room);
     if (temperature) drawTemperatures(g,s,view,bounds,temperature,canSee);
-    drawEffectLabels(g, viewport, view, effects, timestamp, reduced);
+    drawEffectLabels(g, viewport, view, effects, timestamp, reduced, tracks);
     const workTarget = selectedAnimal != null ? animals.find(a => a.id === selectedAnimal)?.pos : target;
     if (!lowDetail && !placing && workTarget != null && visibleTile(workTarget) && canSee(workTarget)) {
       drawWorkProgress(g, s, workTarget, view);

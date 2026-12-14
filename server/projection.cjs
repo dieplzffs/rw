@@ -16,7 +16,7 @@ function visitor(person, pos, visible) {
   return {
     id, name, appearance, pos, from: visible[person.from] ? person.from : pos, hp, job, color,
     facing, lastMovedAt, gear, apparel, motion, trait, bio, mood, energy, hunger, sick, ailment,
-    skills, perks, casualty,
+    skills, perks, casualty, bondage:person.bondage ? true : undefined,
     task: task && { job: task.job, kind: task.kind, project: task.project, carrying: !!task.carrying,
       returning: task.returning, path: task.path?.length ? [pos] : [] }
   };
@@ -59,6 +59,14 @@ function neighbours(world, seat, visible) {
 
 function localAnimal(seat, animal) {
   const copy = { ...animal };
+  if (C.tameable(animal.kind)) copy.temperament=C.animalMind(seat.world ?? seat,animal).temperament;
+  if (animal.trust) {
+    const own = new Set(seat.colonists.map(c=>c.id));
+    copy.trust = Object.fromEntries(Object.entries(animal.trust).filter(([id])=>own.has(Number(id))));
+    if (!own.has(animal.bondedTo)) delete copy.bondedTo;
+    if (!own.has(animal.call?.person)) delete copy.call;
+  }
+  if (animal.handler !== C.colonyId(seat)) delete copy.preferred;
   if (animal.order || C.domesticated(animal)) copy.handler = localId(seat, animal.handler ?? -1);
   if (animal.threat) copy.targetColony = localId(seat, animal.targetColony ?? -1);
   if (animal.faction !== undefined) copy.faction = localId(seat, animal.faction);
