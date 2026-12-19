@@ -9,13 +9,25 @@
     "test:multiplayer:mobile": "node --test tests/multiplayer.mobile.test.cjs",
     "test:multiplayer:load": "node tests/multiplayer.load.cjs",
     "iphone": "node preview.cjs --lan",
-    "test": "node --test tests/sim.test.cjs tests/civilization.test.cjs tests/climate.test.cjs tests/care.test.cjs tests/life.test.cjs tests/tutorial.test.cjs tests/combat.test.cjs tests/roofs.test.cjs tests/housing.test.cjs",
+    "test": "node --test tests/sim.test.cjs tests/civilization.test.cjs tests/climate.test.cjs tests/care.test.cjs tests/life.test.cjs tests/tutorial.test.cjs tests/combat.test.cjs tests/roofs.test.cjs tests/housing.test.cjs tests/generations.test.cjs tests/stability.test.cjs",
     "test:roofs": "node --test tests/roofs.test.cjs tests/roofs.mobile.test.cjs",
     "test:combat": "node --test tests/combat.test.cjs tests/combat.mobile.test.cjs",
     "test:tutorial": "node --test tests/tutorial.test.cjs tests/tutorial.mobile.test.cjs",
     "test:mobile": "node --test tests/mobile.test.cjs",
     "test:population": "node tests/population.cjs",
-    "test:development": "node tests/development.cjs"
+    "test:food:load": "node tests/food.load.cjs",
+    "report:food": "node tests/food-report.cjs",
+    "test:rescue:load": "node tests/rescue.load.cjs",
+    "test:safety:load": "node tests/work-safety.load.cjs",
+    "test:workshops:load": "node tests/workshops.load.cjs",
+    "test:rescue:replay": "node tests/rescue-replay.cjs",
+    "test:development": "node tests/development.cjs",
+    "test:generations": "node --test tests/generations.test.cjs",
+    "report:family": "node tests/family-report.cjs",
+    "test:continuation": "node tests/continuation.cjs",
+    "test:household": "node tests/household.load.cjs",
+    "test:ios": "node --test tests/native-save.mobile.test.cjs",
+    "test:frames": "node tests/frame.mobile.cjs"
   },
   "devDependencies": {
     "playwright": "1.62.1"

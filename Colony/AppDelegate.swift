@@ -30,17 +30,28 @@ private final class ColonyViewController: UIViewController, WKNavigationDelegate
     override func loadView() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        configuration.userContentController.add(storage, name: "colonySave")
-        if let save = storage.read(),
-           let literal = try? JSONEncoder().encode(save),
-           let script = String(data: literal, encoding: .utf8) {
-            configuration.userContentController.addUserScript(
-                WKUserScript(
-                    source: "window.colonyNativeSave = " + script + ";",
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: true
+        configuration.userContentController.addScriptMessageHandler(storage, contentWorld: .page, name: "colonySave")
+        do {
+            if let save = try storage.read() {
+                let literal = String(decoding: try JSONEncoder().encode(save), as: UTF8.self)
+                configuration.userContentController.addUserScript(
+                    WKUserScript(
+                        source: "window.colonyNativeSave = " + literal + ";",
+                        injectionTime: .atDocumentStart,
+                        forMainFrameOnly: true
+                    )
                 )
-            )
+            }
+        } catch {
+            // A read failure must never start a fresh world over the existing file.
+            let label = UILabel()
+            label.numberOfLines = 0
+            label.textAlignment = .center
+            label.text = storage.benchmark != nil
+                ? "Не удалось открыть тестовый мир. Проверьте выбранное сохранение и архив."
+                : "Не удалось прочитать сохранение. Файл оставлен без изменений. Попробуйте перезапустить игру."
+            view = label
+            return
         }
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.isOpaque = false
@@ -73,21 +84,54 @@ private final class ColonyViewController: UIViewController, WKNavigationDelegate
     }
 }
 
-private final class SaveStorage: NSObject, WKScriptMessageHandler {
+private final class SaveStorage: NSObject, WKScriptMessageHandlerWithReply {
     private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("AmberHollow", isDirectory: true)
-    private var file: URL { directory.appendingPathComponent("colony.json") }
+    // Both Xcode runs have their own save slots, even when the test
+    // fixture is missing. Never fall back to writing the normal expedition.
+    let benchmark: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-AmberBenchmarkCity") { return "benchmark-city" }
+        if arguments.contains("-AmberBenchmark100") { return "benchmark-100" }
+        return nil
+    }()
+    private var file: URL { directory.appendingPathComponent((benchmark ?? "colony") + ".json") }
 
-    func read() -> String? { try? String(contentsOf: file, encoding: .utf8) }
+    func read() throws -> String? {
+        do {
+            return try String(contentsOf: file, encoding: .utf8)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            guard let benchmark = benchmark else { return nil }
+            guard let fixture = Bundle.main.url(forResource: benchmark, withExtension: "json", subdirectory: "Web") else {
+                throw error
+            }
+            return try String(contentsOf: fixture, encoding: .utf8)
+        }
+    }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let body = message.body as? String,
-              let data = body.data(using: .utf8), data.count <= 1_000_000 else { return }
+    // Keep the previous file intact on rejection. Only an atomic write to
+    // Application Support counts as a successful save in the native shell.
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
+              let body = message.body as? String, let data = body.data(using: .utf8) else {
+            replyHandler(nil, "Invalid local save message")
+            return
+        }
+        guard data.count <= 16 * 1024 * 1024 else {
+            replyHandler(nil, "Save exceeds 16 MiB")
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
+            replyHandler(true, nil)
         } catch {
             NSLog("Amber Hollow could not save the expedition: %@", error.localizedDescription)
+            replyHandler(nil, "Save write failed")
         }
     }
 }

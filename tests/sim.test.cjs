@@ -1399,6 +1399,45 @@ test('a starving settler eats stored grain between regular mealtimes', () => {
   assert.equal(state.stock.food, 1);
 });
 
+test('a winter meal can interrupt weather shelter for a reachable crop, but never cross a sealed wall', () => {
+  for (const sealed of [false,true]) {
+    const {s,meta} = peacefulCamp(1);
+    for (const {pos,type} of roomLayout()) s.tiles[pos].type = sealed && type === 'door' ? 'wall' : type === 'floor' ? 'grass' : type;
+    const [c] = s.colonists, bed = C.home - 3*C.W;
+    Object.assign(c, { pos:bed, from:bed, hunger:30, task:{job:'shelter',pos:bed,path:[]} });
+    s.weather = 'cold'; s.tick = 39; s.stock.food = 0;
+    s.piles.push({ pos:C.home+1, key:'roots', amount:1 });
+    assert.ok(C.advance(s,meta));
+    if (sealed) {
+      assert.equal(c.task.job,'shelter');
+      assert.ok(c.hunger >= 52);
+      assert.equal(s.piles[0].amount,1);
+    } else {
+      assert.equal(c.task.source,C.home+1);
+      until(s,meta,()=>c.hunger===8,7);
+      assert.equal(s.piles.length,0);
+      assert.equal(c.carry,undefined);
+    }
+  }
+});
+
+test('neighbors share spare cargo once and keep the last portion for the carrier', () => {
+  const {s,meta} = peacefulCamp(3);
+  const [first,carrier,last] = s.colonists;
+  for (const c of s.colonists) {
+    c.hunger = 30;
+    c.drafted = true;
+  }
+  carrier.carry = {key:'roots',amount:2};
+  s.tick = 15; s.stock.food = 0;
+  assert.ok(C.advance(s,meta));
+  assert.equal(first.hunger,8);
+  assert.equal(carrier.hunger,8);
+  assert.ok(last.hunger >= 52);
+  assert.equal(carrier.carry,undefined);
+  assert.equal(s.stock.food,0);
+});
+
 test('a hauler cannot take the loose portion that a diner is already walking to', () => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state), grain = camp - 6;
   const [diner, carrier, other] = state.colonists;
@@ -4266,12 +4305,14 @@ test('an old thaw victory resumes the saved colony and keeps its reward credit o
   assert.equal(saved.result, null);
   assert.equal(C.day(saved), 15);
   assert.equal(saved.weather, 'clear');
+  assert.equal(C.seasonTransition(saved).snow, 1);
   assert.deepEqual(saved.colonists, old.colonists);
   assert.deepEqual(saved.stock, old.stock);
   const resumed = Sim.unpackState(Sim.packState(saved));
   C.expandSave(resumed);
   resumed.pause = false;
   assert.ok(C.advance(resumed, meta));
+  assert.ok(C.seasonTransition(resumed).snow < 1 && C.seasonTransition(resumed).snow > .99);
   assert.ok(C.finish(resumed, meta, false, true));
   assert.equal(resumed.result.embers, 0);
   assert.equal(meta.embers, 8);

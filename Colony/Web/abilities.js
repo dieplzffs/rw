@@ -52,7 +52,7 @@ window.ColonyAbilities = (() => {
     secondCast: [['leaf', 12, 5], ['wind', -10, 9], ['star', 3, -12]],
     quietStalk: [['cloak', 2, 0], ['pine', -12, -5], ['leaf', 13, 10]],
     herdMilk: [['flask', -9, 7], ['flask', 8, -2], ['sun', 8, -12]],
-    riposte: [['axe', 6, 1], ['bolt', -9, -3], ['star', 12, 10]],
+    riposte: [['shield', -6, 1], ['returnArc', 6, 0]],
     stoneReuse: [['hammer', -6, -4], ['beam', 8, 8], ['star', -14, 12]],
     grain: [['log', 4, 4], ['star', -11, -10]],
     doubleStrike: [['axe', -11, -8], ['axe', 10, 8]],
@@ -87,8 +87,8 @@ window.ColonyAbilities = (() => {
     braceShield: [['shield', -5, 3], ['star', 8, -10]],
     breakStride: [['wind', -7, 4], ['bolt', 8, -4]],
     interpose: [['shield', 4, 1], ['star', -11, -9]],
-    sweep: [['axe', 0, 1], ['wind', -11, 10]],
-    rally: [['heart', 0, 1], ['star', 13, -9]],
+    sweep: [['crescent', 0, 0]],
+    rally: [['banner', 0, 0]],
     herbal: [['leaf', -8, -5], ['flask', 9, 5]],
     healingEcho: [['flask', -9, 5], ['flask', 10, -3], ['star', -1, -14]],
     panScrape: [['dish', 1, 7], ['leaf', -4, -9], ['star', 13, -13]],
@@ -130,6 +130,24 @@ window.ColonyAbilities = (() => {
   };
   // Individual shapes are inked first. Small cuts of colour describe the lit bevel.
   const stamps = {
+    returnArc:[
+      ['brass','M-15 16Q15 16 13-5L19-4 9-19-4-6 3-6Q6 6-15 16Z'],
+      ['#fff8cd','M-6 13Q11 6 6-8L1-8 9-15 10-10Q12 6-6 13Z']
+    ],
+    crescent:[
+      ['tide','M-17 8Q-15-11 13-16Q-7-8-7 5L-2 2-9 16-20 8Z'],
+      ['#edfff8','M-14 8Q-13-3-1-8Q-10-1-10 10Z'],
+      ['brass','M-2 12Q18 7 11-7L7-3 9-16 21-9 16-9Q22 10-2 12Z'],
+      ['#fff5b0','M4 9Q18 0 12-10L11-13 15-10Q19 3 4 9Z']
+    ],
+    banner:[
+      ['oak','M-13 16-10-16-6-16-10 17Z'],
+      ['brass','M-12-15-8-21-5-15-9-11Z'],
+      ['ruby','M-6-14Q1-17 7-11L18-12 13-4 17 4Q10 7 3 3Q-2 0-8 3Z'],
+      ['#ffbd8b','M-5-13Q1-15 6-10L13-10Q9-6 3-10L-6-10Z'],
+      ['milk','M-3-6 0-6 0-9 4-9 4-6 7-6 7-3 4-3 4 0 0 0 0-3-3-3Z'],
+      ['brass','M-7 13-2 6 2 14ZM3 15 8 8 12 13Z']
+    ],
     log:[
       ['oak','M-16-2 8-12Q17-11 17 2L-6 13Z'],
       ['#f5b858','M-13 0 8-10 12-9-10 3Z'],

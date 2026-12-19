@@ -17,8 +17,25 @@
     invalidateTerrain();
   }
   const OVERHANG = 24, SIDE = 5;
-  const ground = document.createElement('canvas');
-  const ctx = ground.getContext('2d');
+  const ground = {};
+  const dryOnly = [false], snowOnly = [true], freezing = [false,true], thawing = [true,false];
+  const terrainLayers = cover => cover === 0 ? dryOnly : cover === 1 ? snowOnly : cover < .5 ? freezing : thawing;
+  // The cache holds only the endpoints. Alpha changes do not repaint a tile.
+  function drawTerrainPair(g, layers, cover, x, y, w, h) {
+    const dry = layers.false?.surface, snow = layers.true?.surface;
+    g.drawImage(dry ?? snow, x,y,w,h);
+    if (dry && snow && cover > 0) {
+      // Draw the snow behind gaps in the opaque ground. This costs one
+      // repeating mask instead of another full-size surface per visible chunk.
+      g.save();
+      g.globalCompositeOperation = 'destination-out';
+      g.fillStyle = illustration.snowPattern(cover);
+      g.fillRect(x,y,w,h);
+      g.globalCompositeOperation = 'destination-over';
+      g.drawImage(snow, x,y,w,h);
+      g.restore();
+    }
+  }
   let activeTileset = 'story';
   // The game uses one illustrated atlas with three ground palettes. Keep the
   // original pixel and ink render modes available to standalone map previews.
@@ -1672,7 +1689,6 @@
       }
     }
   }
-  let groundKey = '';
   const artTiles = {};
   function projectArt(g, x, y, type, rotation, ink) {
     const tile = artTiles[type] ?? (artTiles[type] = { type, variant: 0, ready: 0 });
@@ -1853,33 +1869,40 @@
   let terrainRevision = 0;
   function invalidateTerrain() { landscapeState = overviewState = null; terrainRevision++; }
   function overviewTerrain(s, ink) {
-    const snow = s.weather === 'cold';
-    if (overviewState === s && overviewTick === s.tick && overviewInk === ink && overviewSnow === snow) return;
+    const cover = C.seasonTransition(s).snow;
+    if (overviewState === s && overviewTick === s.tick && overviewInk === ink && overviewSnow === cover) return;
     if (overview.width !== W || overview.height !== H) { overview.width = W; overview.height = H; }
     const image = overviewContext.createImageData(W, H), palette = ink ? inkPalettes : activeTileset === 'story' ? storyPalettes : valleyPalettes;
     const symbols = { tree: ink ? '#405042' : '#43593c', ironVein: '#7d8c9a', copperVein: '#ac7757', rock: '#8a8980',
       boulder: '#76786f', path: '#ab885d', bridge: '#c5a77a', platform: '#cb9d68', wreck: '#765642', field: '#947647' };
     if (story()) Object.assign(symbols, {
-      tree: snow ? '#507c7e' : '#215449', rock: '#737589', boulder: '#a39c90', ironVein: '#91d9ff',
+      tree: '#215449', rock: '#737589', boulder: '#a39c90', ironVein: '#91d9ff',
       copperVein: '#f08c49', field: '#dbab47', path: '#e8b26a', bridge: '#f4cc8a'
     });
-    const frost = snow ? palette.frost[story() ? 0 : 1] : null;
+    const frost = palette.frost[story() ? 0 : 1];
     const colors = new Map();
     for (let pos = 0; pos < s.tiles.length; pos++) {
       const tile = s.tiles[pos];
-      const land = wet(tile.type) ? palette.water[0] : frost ?? (palette[tile.biome] ?? palette.grass)[0];
+      const land = wet(tile.type) ? palette.water[0] : (palette[tile.biome] ?? palette.grass)[0];
       const built = wallType(tile.type) || Object.hasOwn(C.builds, tile.type);
       const color = tile.order ? '#c0cdb0' : story() && built && !symbols[tile.type] ? '#863e32' :
         tile.floor ? '#b0936f' : symbols[tile.type] ?? (built ? '#b88963' : land);
-      if (!colors.has(color)) colors.set(color, parseInt(color.slice(1), 16));
-      const rgb = colors.get(color), offset = pos * 4;
+      const winter = color === land && !wet(tile.type) ? frost :
+        story() && color === symbols.tree ? '#507c7e' : color;
+      const key = winter === color ? color : color + winter;
+      if (!colors.has(key)) {
+        const a = parseInt(color.slice(1),16), b = parseInt(winter.slice(1),16);
+        const channel = shift => Math.round((a >> shift & 255)*(1-cover) + (b >> shift & 255)*cover);
+        colors.set(key, channel(16)<<16 | channel(8)<<8 | channel(0));
+      }
+      const rgb = colors.get(key), offset = pos * 4;
       image.data[offset] = rgb >> 16;
       image.data[offset + 1] = rgb >> 8 & 255;
       image.data[offset + 2] = rgb & 255;
       image.data[offset + 3] = 255;
     }
     overviewContext.putImageData(image, 0, 0);
-    overviewState = s; overviewTick = s.tick; overviewInk = ink; overviewSnow = snow;
+    overviewState = s; overviewTick = s.tick; overviewInk = ink; overviewSnow = cover;
   }
   const stockpileColors = { all: '#b5e2cc', food: '#ecd190', materials: '#a9c8df', meds: '#dbb9e5', carcasses: '#e8ae9a',
     gear: '#e3bd79', bodies: '#cab7aa' };
@@ -1907,7 +1930,7 @@
   // An even gutter keeps tiles aligned to whole raster pixels at 1.5×.
   const chunkSize = 8, chunkGutter = 4, terrainChunks = new Map();
   let chunkState, chunkInk, chunkScale;
-  function drawTerrainChunks(g, s, ink, canvas, movingTiles, animateFoliage) {
+  function drawTerrainChunks(g, s, ink, canvas, movingTiles, animateFoliage, cover) {
     const { a: zoomX, d: zoomY, e: mapX, f: mapY } = g.getTransform();
     const density = Math.max(zoomX, zoomY);
     const scale = density >= 2.6 ? 3 : density >= 1.7 ? 2 : density >= 1.15 ? 1.5 : 1;
@@ -1919,18 +1942,18 @@
     const top = Math.max(0, -mapY / (zoomY * T));
     const right = Math.min(W, (canvas.width - mapX) / (zoomX * T));
     const bottom = Math.min(H, (canvas.height - mapY) / (zoomY * T));
-    const snow = s.weather === 'cold', rooms = C.enclosedTiles(s);
+    const layers = terrainLayers(cover), rooms = C.enclosedTiles(s);
     const visible = [], dirty = [];
     for (let y = Math.floor(top / chunkSize) * chunkSize; y < bottom; y += chunkSize) {
       for (let x = Math.floor(left / chunkSize) * chunkSize; x < right; x += chunkSize) {
         const id = y * W + x;
-        const chunk = terrainChunks.get(id) ?? { x, y, width: Math.min(chunkSize, W - x), height: Math.min(chunkSize, H - y) };
+        const chunk = terrainChunks.get(id) ?? { x, y, layers:{}, width: Math.min(chunkSize, W - x), height: Math.min(chunkSize, H - y) };
         terrainChunks.delete(id); terrainChunks.set(id, chunk);
         visible.push(chunk);
         if (chunk.tick !== s.tick || chunk.revision !== terrainRevision || chunk.reduced !== (movingTiles === null) ||
             chunk.animateFoliage !== animateFoliage) {
           const cells = [];
-          let signature = activeTileset + snow + animateFoliage;
+          let signature = activeTileset + animateFoliage;
           // Include overhanging art in the gutter, even when a three-cell building starts in another chunk.
           for (let row = Math.max(0, y - 3); row < Math.min(H, y + chunk.height + 3); row++) {
             for (let col = Math.max(0, x - 3); col < Math.min(W, x + chunk.width + 3); col++) {
@@ -1939,30 +1962,34 @@
               signature += (rooms[pos] ? 'I' : 'O') + terrainKey(s.tiles[pos], s, pos) + (movingTiles?.has(pos) ? '~|' : '|');
             }
           }
+          if (chunk.animateFoliage !== animateFoliage) chunk.layers = {};
           Object.assign(chunk, { signature, cells, tick: s.tick, revision: terrainRevision, reduced: movingTiles === null, animateFoliage });
         }
-        if (chunk.painted !== chunk.signature) dirty.push(chunk);
+        if (layers.length === 1) delete chunk.layers[!layers[0]];
+        for (const snow of layers) {
+          if (chunk.layers[snow]?.painted !== chunk.signature) dirty.push({chunk,snow});
+        }
       }
     }
     if (dirty.length) {
       const distance = chunk => Math.abs(chunk.x + chunk.width / 2 - (left + right) / 2) +
         Math.abs(chunk.y + chunk.height / 2 - (top + bottom) / 2);
-      dirty.sort((a, b) => distance(a) - distance(b));
+      // Fill missing pieces of the map before spending the frame on a second coat.
+      dirty.sort((a, b) => Number(a.snow !== layers[0]) - Number(b.snow !== layers[0]) ||
+        distance(a.chunk) - distance(b.chunk));
       const deadline = performance.now() + 9;
-      for (const chunk of dirty) {
-        chunk.surface ??= document.createElement('canvas');
-        chunk.surface.width = (chunk.width * T + chunkGutter * 2) * scale;
-        chunk.surface.height = (chunk.height * T + chunkGutter * 2) * scale;
-        const ctx = chunk.surface.getContext('2d');
+      for (const {chunk,snow} of dirty) {
+        const layer = chunk.layers[snow] ??= {surface:document.createElement('canvas')};
+        layer.surface.width = (chunk.width * T + chunkGutter * 2) * scale;
+        layer.surface.height = (chunk.height * T + chunkGutter * 2) * scale;
+        const ctx = layer.surface.getContext('2d');
         ctx.setTransform(scale, 0, 0, scale, (chunkGutter - chunk.x * T) * scale, (chunkGutter - chunk.y * T) * scale);
         paintLandscape(ctx, s, chunk.cells, ink, snow, rooms, movingTiles, animateFoliage);
-        chunk.painted = chunk.signature;
-        chunk.snow = snow;
-        chunk.paintedFoliage = animateFoliage;
+        layer.painted = chunk.signature;
         if (performance.now() >= deadline) break;
       }
     }
-    if (visible.some(chunk => !chunk.surface || chunk.snow !== snow || chunk.paintedFoliage !== animateFoliage)) {
+    if (visible.some(chunk => !chunk.layers.false && !chunk.layers.true)) {
       overviewTerrain(s, ink);
       // The cartographic overview doubles as a wash while the detailed chunks are painted.
       // Interpolate this temporary layer so the view never flashes solid squares at walking zoom.
@@ -1972,8 +1999,9 @@
     g.save();
     g.resetTransform();
     for (const chunk of visible) {
-      const { x, y, width, height, surface } = chunk;
-      if (!surface || chunk.snow !== snow || chunk.paintedFoliage !== animateFoliage) continue;
+      const { x, y, width, height } = chunk;
+      const surface = (chunk.layers.false ?? chunk.layers.true)?.surface;
+      if (!surface) continue;
       const x0 = mapX + x * T * zoomX, y0 = mapY + y * T * zoomY;
       const x1 = mapX + (x + width) * T * zoomX, y1 = mapY + (y + height) * T * zoomY;
       const clipX = Math.round(x0), clipY = Math.round(y0);
@@ -1982,16 +2010,19 @@
       g.beginPath();
       g.rect(clipX, clipY, Math.round(x1) - clipX, Math.round(y1) - clipY);
       g.clip();
-      g.drawImage(surface, x0 - chunkGutter * zoomX, y0 - chunkGutter * zoomY,
-        surface.width / scale * zoomX, surface.height / scale * zoomY);
+      g.setTransform(zoomX,0,0,zoomY,mapX,mapY);
+      drawTerrainPair(g, chunk.layers, cover, x * T - chunkGutter, y * T - chunkGutter,
+        surface.width / scale, surface.height / scale);
       g.restore();
     }
     g.restore();
-    const maxCached = Math.min(72, Math.floor(10_000_000 / ((chunkSize * T + 2 * chunkGutter) * scale) ** 2));
+    const maxCached = Math.min(72, Math.floor(10_000_000 / layers.length / ((chunkSize * T + 2 * chunkGutter) * scale) ** 2));
     while (terrainChunks.size > Math.max(maxCached, visible.length)) terrainChunks.delete(terrainChunks.keys().next().value);
   }
   let landscapeReduced, landscapeFoliage, landscapeRooms;
-  function landscape(s, ink, canvas, view, movingTiles, animateFoliage) {
+  function landscape(s, ink, canvas, view, movingTiles, animateFoliage, cover) {
+    const layers = terrainLayers(cover);
+    if (layers.length === 1) delete ground[!layers[0]];
     const bound = (value, size) => Math.max(0, Math.min(size, value));
     const x0 = bound(Math.floor(-view.x / (view.scale * T)), W);
     const x1 = bound(Math.ceil((canvas.width - view.x) / (view.scale * T)), W);
@@ -2002,7 +2033,8 @@
       x1 <= groundBounds[2] - Number(groundBounds[2] < W) && y1 <= groundBounds[3] - Number(groundBounds[3] < H);
     const scale = Math.min(3, Math.max(.5, Math.round(view.scale * (view.ratio ?? 1) * 2) / 2));
     if (fits && rasterScale === scale && landscapeState === s && landscapeTick === s.tick && landscapeInk === ink &&
-        landscapeReduced === (movingTiles === null) && landscapeFoliage === animateFoliage) return;
+        landscapeReduced === (movingTiles === null) && landscapeFoliage === animateFoliage &&
+        layers.every(snow => ground[snow])) return;
     if (!fits) groundBounds = [bound(x0 - 5, W), bound(y0 - 5, H), bound(x1 + 5, W), bound(y1 + 5, H)];
     landscapeState = s;
     landscapeTick = s.tick;
@@ -2010,10 +2042,9 @@
     landscapeReduced = movingTiles === null;
     landscapeFoliage = animateFoliage;
     rasterScale = scale;
-    const snow = s.weather === 'cold';
     const visible = [];
     const [left, top, right, bottom] = groundBounds;
-    let key = s.seed + ':' + s.mapVersion + ':' + snow + ':' + activeTileset + ':' + rasterScale + ':' + animateFoliage + ':' +
+    let key = s.seed + ':' + s.mapVersion + ':' + activeTileset + ':' + rasterScale + ':' + animateFoliage + ':' +
       groundBounds.join(',') + ':';
     for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
       const index = y * W + x, tile = s.tiles[index];
@@ -2025,24 +2056,27 @@
       const type = s.tiles[index].type;
       if (wallType(type) || fenceType(type)) key += index + ',';
     }
-    if (key === groundKey) return;
-    groundKey = key;
+    if (layers.every(snow => ground[snow]?.painted === key)) return;
     landscapeRooms = s.tiles.some(tile => C.walls.includes(tile.type)) ? C.enclosedTiles(s) : [];
     const width = Math.ceil(((groundBounds[2] - groundBounds[0]) * T + 2 * SIDE) * rasterScale);
     const height = Math.ceil(((groundBounds[3] - groundBounds[1]) * T + OVERHANG + SIDE) * rasterScale);
-    if (ground.width !== width || ground.height !== height) {
-      ground.width = width;
-      ground.height = height;
+    for (const snow of layers) {
+      if (ground[snow]?.painted === key) continue;
+      const layer = ground[snow] ??= {surface:document.createElement('canvas')};
+      const surface = layer.surface;
+      if (surface.width !== width || surface.height !== height) {
+        surface.width = width;
+        surface.height = height;
+      }
+      const ctx = surface.getContext('2d');
+      ctx.save();
+      ctx.clearRect(0, 0, width, height);
+      ctx.setTransform(rasterScale, 0, 0, rasterScale, (SIDE - groundBounds[0] * T) * rasterScale,
+        (OVERHANG - groundBounds[1] * T) * rasterScale);
+      paintLandscape(ctx, s, visible, ink, snow, landscapeRooms, movingTiles, animateFoliage);
+      ctx.restore();
+      layer.painted = key;
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    ctx.setTransform(rasterScale, 0, 0, rasterScale, (SIDE - groundBounds[0] * T) * rasterScale,
-      (OVERHANG - groundBounds[1] * T) * rasterScale);
-    // The small-map canvas is reused. Keep the previous frame's gradients and
-    // stroke settings out of the next ground texture, including build previews.
-    ctx.save();
-    paintLandscape(ctx, s, visible, ink, snow, landscapeRooms, movingTiles, animateFoliage);
-    ctx.restore();
   }
   function treeBehindStructure(s, pos) {
     const behind = s.tiles[pos - W];
@@ -2469,9 +2503,14 @@
     else if (illustrated) illustration.mantle(g, outfit.coat, outfit.scarf, true);
     g.translate(.45, -12.1 + body.lift);
     if (rig?.tilt) g.rotate(rig.tilt);
-    g.scale(1.26, 1.28);
+    if (c.raised !== undefined) g.scale(1.49, 1.5);
+    else g.scale(1.26, 1.28);
     drawCrewHead(g, c);
     if (c.apparel?.head) illustration.apparel(g, c.apparel.head.kind);
+    else if (c.raised !== undefined) {
+      inkShape(g, youngLeaf, '#72b493', '#273c33');
+      inkOval(g,'#ffcf6a',-3.8,-5.7,1.15,1.05,true);
+    }
     else if (illustrated) illustration.finery(g, c);
     g.restore();
   }
@@ -2486,6 +2525,60 @@
     if (sleeping) inkShape(g, closedEyes, null, '#352c27');
     else inkShape(g, brow, null, '#524139b0');
     illustration.visage(g, gaze, sleeping);
+  }
+  const youngLeaf = new Path2D('M-3.9 -5.8Q-8 -5.5 -8.4 -9.1Q-5 -9.3 -3.9 -5.8Q-4 -9 -1.2 -10.3Q-.3 -7.3 -3.9 -5.8Z');
+  const swaddle = new Path2D('M-8 -5Q-10 -12 -3 -15Q4 -18 8 -11Q11 -5 7 3Q4 10 -2 9Q-9 7 -8 -5Z');
+  const swaddleFold = new Path2D('M-8 -5Q-5 0 6 4Q4 10 -2 9Q-8 7 -8 -5Z');
+  const babyCurl = new Path2D('M-2 -10Q0 -13 1 -11Q2 -9 .1 -9.4');
+  function drawBaby(g,c) {
+    const look = c.appearance;
+    inkMaterial(g,swaddle,illustration.ramp(g,-3,-9,4,7,'#ffecb9','#d6ae77','#785568'));
+    inkOval(g,'#5b3e40',0,-7.2,6.65,6.65);
+    inkOval(g,illustration.ramp(g,-3,-11,4,-3,'#ffdfae',complexion[look.skin],complexion[look.skin]),0,-7,6,5.6);
+    inkShape(g,babyCurl,null,hairDye[look.hairColor]);
+    g.save(); g.translate(0,-7);
+    inkShape(g,closedEyes,null,'#423030');
+    inkOval(g,'#d46e595e',-3.8,2.1,1.3,.8);
+    inkOval(g,'#d46e595e',3.8,2.1,1.3,.8);
+    g.restore();
+    inkMaterial(g,swaddleFold,'#63998d');
+    inkOval(g,'#f8cb69',.3,3.8,1.5,1.5,true);
+  }
+  function drawChild(g, s, child, motion, timestamp, ink, reduced, lowDetail, layer) {
+    const sleeping = child.outing?.kind === 'sleep' && child.outing.pos === child.pos && motion.arrived;
+    const studying = child.outing?.kind === 'study';
+    const turn = motion.facing || 1;
+    const frame = reduced || !motion.moving ? 0 : motion.phase * Math.PI*2;
+    const baby = C.infant(child);
+    const size = baby ? .75 : C.ageStatus(child).age >= 14 ? .79 : .68;
+    g.save();
+    g.scale(size,size);
+    if (baby) {
+      inkOval(g,'#23183066',0,2,10,5);
+      g.save(); g.translate(0,-4); g.rotate(-.43);
+      drawBaby(g,child);
+      g.restore();
+    }
+    else if (sleeping) drawSleepingSettler(g,s,child,0,0,timestamp,ink,reduced,lowDetail);
+    else {
+      drawSettler(g,child,0,0,frame,turn,false,false,0,false,layer);
+      if (studying) {
+        g.save();
+        g.translate(turn*4,-3.1);
+        g.scale(.49,.54);
+        inkMaterial(g,bookCover,'#865039');
+        inkShape(g,openNotes,'#fff0bb');
+        inkShape(g,notesShadow,'#cd995e',null);
+        inkShape(g,notesLines,null,'#8e5c4d');
+        g.restore();
+      }
+      if (child.hungry) {
+        inkOval(g,'#8b302a',8,-22,4.2,4.2,true);
+        rect(g,'#fff1c8',7,-25,2,3.8);
+        rect(g,'#fff1c8',7,-20.4,2,1.55);
+      }
+    }
+    g.restore();
   }
   function drawSleepingSettler(g, s, c, x, y, timestamp, ink, reduced, lowDetail) {
     const tile = s.tiles[c.pos];
@@ -2559,10 +2652,15 @@
     drawGroundGrain(g, 0, 0);
     g.save();
     g.clip(portraitFrame);
-    g.translate(12, 25);
-    if (illustrated(graphics)) g.scale(.88, .80);
-    else g.scale(1.14, 1.05);
-    drawSettler(g, c, 0, 0, 0, 1, true, false, 0, false, wardrobeLayer(weather), illustrated(graphics));
+    if (C.infant(c)) {
+      g.translate(13,16.3); g.rotate(-.29); g.scale(.94,.94);
+      drawBaby(g,c);
+    } else {
+      g.translate(12, 25);
+      if (illustrated(graphics)) g.scale(.88, .80);
+      else g.scale(1.14, 1.05);
+      drawSettler(g, c, 0, 0, 0, 1, true, false, 0, false, wardrobeLayer(weather), illustrated(graphics));
+    }
     g.restore();
     return canvas;
   }
@@ -3150,9 +3248,9 @@
     if (colors) workDebrisAt(g, phase, colors, direction, 0, motion === 'forge' ? -9 : 0);
     g.restore();
   }
-  function drawMovingTile(g, s, activity, blend, ink) {
+  function drawMovingTile(g, s, activity, blend, ink, snow) {
     const { pos, origin, type } = activity;
-    const tile = s.tiles[pos], snow = s.weather === 'cold';
+    const tile = s.tiles[pos];
     const x = pos % W * T, y = Math.floor(pos / W) * T;
     const direction = Math.sign(pos % W - origin % W) || (pos % 2 ? 1 : -1);
     const felled = type === 'tree' && tile.type === 'stump';
@@ -3165,7 +3263,7 @@
     g.translate(x + 12, y + pivot);
     if (felled) {
       const fall = Math.max(0, (blend - contact) / (1 - contact));
-      g.globalAlpha = Math.min(1, (1 - fall) * 3);
+      g.globalAlpha *= Math.min(1, (1 - fall) * 3);
       g.rotate(direction * (fall ** 1.55) * 1.55);
       drawTree(g, pos, activity, snow, ink);
     } else {
@@ -4032,11 +4130,11 @@
     if (!reduced) lampGlow(g, x, y, 46, .72 * (1 - age));
     g.restore();
   }
-  function skyLight(g, s, hour, daylight, left, top, width, height, softLighting) {
+  function skyLight(g, sky, hour, daylight, left, top, width, height, softLighting) {
     const darkness = (softLighting ? .36 : .47) * (1 - daylight);
     if (darkness) rect(g, `rgba(37,34,53,${darkness})`, left, top, width, height);
-    if (s.weather === 'storm') rect(g, softLighting ? '#27293428' : '#27293448', left, top, width, height);
-    if (s.weather !== 'clear') return;
+    if (sky === 'storm') rect(g, softLighting ? '#27293428' : '#27293448', left, top, width, height);
+    if (sky !== 'clear') return;
     const dawn = Math.max(0, 1 - Math.abs(hour - 6.7) / 2.4);
     const dusk = Math.max(0, 1 - Math.abs(hour - 19.8) / 2.8);
     const warmth = Math.max(dawn, dusk);
@@ -4076,11 +4174,11 @@
     g.restore();
   }
   const personShade = new Path2D('M-3 0-5-6-6-12-4-15Q-8-22-1-25Q7-25 5-15L7-12 5-6 3 0Z');
-  function sunShadows(g, s, view, width, height, bounds, hour, daylight, blend, movingTiles, canSee, actors) {
+  function sunShadows(g, s, view, width, height, bounds, hour, daylight, blend, movingTiles, canSee, actors, season) {
     const { crew, visitors, animals } = actors;
     const { left, right, top, bottom } = bounds;
-    const snow = s.weather === 'cold';
-    ColonyLighting.sunlight(g, view, width, height, hour, s.weather, daylight, (brush, dx, dy) => {
+    const snow = season.snow >= .5;
+    ColonyLighting.sunlight(g, view, width, height, hour, season, daylight, (brush, dx, dy) => {
       brush.fillStyle = '#000';
       for (let row = Math.max(0, top - 1); row < bottom; row++) {
         for (let col = Math.max(0, left - 2); col < Math.min(W, right + 2); col++) {
@@ -4160,9 +4258,21 @@
     };
     ColonyLighting.moonlight(g, view, width, height, darkness, sources, T, blocked);
   }
-  function drawWindFoliage(g, s, indoors, movingTiles, left, right, top, bottom, timestamp, ink) {
-    const snow = s.weather === 'cold';
-    const strength = timestamp === null ? 0 : s.weather === 'storm' ? 1.48 : s.weather === 'rain' ? 1.2 : 1;
+  function snowDetail(g, cover, paint) {
+    if (cover <= 0 || cover >= 1) { paint(cover >= 1); return; }
+    const opacity = g.globalAlpha;
+    // Both sprites share the same silhouette. Keep the trunk opaque even
+    // when the crown has only half its snow.
+    g.globalAlpha = opacity * (1-cover*cover*cover);
+    paint(false);
+    g.globalAlpha = opacity * cover;
+    paint(true);
+    g.globalAlpha = opacity;
+  }
+  const gustStrength = sky => sky === 'storm' ? 1.48 : sky === 'rain' ? 1.2 : 1;
+  function drawWindFoliage(g, s, indoors, movingTiles, left, right, top, bottom, timestamp, ink, season) {
+    const strength = timestamp === null ? 0 :
+      gustStrength(season.from) * (1-season.sky) + gustStrength(season.to) * season.sky;
     const time = timestamp / 590;
     const orders = [];
     for (let row = top; row < bottom; row++) for (let col = left; col < right; col++) {
@@ -4170,14 +4280,18 @@
       if (movingTiles?.has(pos) || !foliageMoves(s, pos, indoors)) continue;
       const wind = Math.sin(time + col * .23 + row * .31) * .72 +
         Math.sin(time * 2.1 + noise(pos * 71 + 17) * 3.8) * .28;
-      if (tile.type === 'tree') {
-        g.save();
-        g.translate(col * T + 12, row * T + treeFootY);
-        drawTree(g, pos, tile, snow, ink, wind * strength * .155);
-        g.restore();
-      } else {
-        berries(g, col * T, row * T, pos * 199 + s.seed, C.berriesReady(s, tile), ink, snow, wind * strength * .34);
-      }
+      // Crowns at different exposures warm up at slightly different rates.
+      const cover = season.snow + (noise(pos * 13 + 19) - .5) * season.snow * (1-season.snow);
+      snowDetail(g, cover, snow => {
+        if (tile.type === 'tree') {
+          g.save();
+          g.translate(col * T + 12, row * T + treeFootY);
+          drawTree(g, pos, tile, snow, ink, wind * strength * .155);
+          g.restore();
+        } else {
+          berries(g, col * T, row * T, pos * 199 + s.seed, C.berriesReady(s, tile), ink, snow, wind * strength * .34);
+        }
+      });
       if (tile.order) orders.push(pos);
     }
     for (const pos of orders) drawOrder(g, pos % W * T, Math.floor(pos / W) * T, s.tiles[pos].order);
@@ -4437,6 +4551,9 @@
       invalidateTerrain();
     }
     const ink = cool(graphics), layer = wardrobeLayer(s.weather);
+    const season = C.seasonTransition(s, reduced ? 1 : blend);
+    const skies = season.sky === 1 ? [[s.weather,1]] :
+      [[season.from,1-season.sky],[season.to,season.sky]];
     const width = view.width ?? canvas.width, height = view.height ?? canvas.height;
     const viewport = { width, height };
     const g = canvas.getContext('2d');
@@ -4470,7 +4587,7 @@
       }
     }
     if (lowDetail) overviewTerrain(s, ink);
-    else if (!large) landscape(s, ink, viewport, view, movingTiles, animateFoliage);
+    else if (!large) landscape(s, ink, viewport, view, movingTiles, animateFoliage, season.snow);
     const mapX = view.x, mapY = view.y;
     const lightingPass = lighting && !lowDetail && !placing && canvas.id === 'world' ? window.ColonyLighting : null;
     if (canvas.id === 'world' && !lightingPass) window.ColonyLighting?.hide();
@@ -4492,9 +4609,12 @@
       g.imageSmoothingEnabled = story();
       g.drawImage(overview, 0, 0, WIDTH, HEIGHT);
       g.imageSmoothingEnabled = true;
-    } else if (large) drawTerrainChunks(g, s, ink, canvas, movingTiles, animateFoliage);
-    else g.drawImage(ground, groundBounds[0] * T - SIDE, groundBounds[1] * T - OVERHANG,
-      ground.width / rasterScale, ground.height / rasterScale);
+    } else if (large) drawTerrainChunks(g, s, ink, canvas, movingTiles, animateFoliage, season.snow);
+    else {
+      const surface = (ground.false ?? ground.true).surface;
+      drawTerrainPair(g, ground, season.snow, groundBounds[0] * T - SIDE, groundBounds[1] * T - OVERHANG,
+        surface.width / rasterScale, surface.height / rasterScale);
+    }
     const left = Math.max(0, Math.floor(-view.x / view.scale / T) - 1);
     const right = Math.min(W, Math.ceil((width - view.x) / view.scale / T) + 1);
     const firstRow = Math.max(0, Math.floor(-view.y / view.scale / T) - 1);
@@ -4509,12 +4629,12 @@
       if (visibleTile(pos) && canSee(pos)) drawGrime(g,pos,s.grime[pos]);
     }
     if (illustratedSky) sunShadows(g, s, view, width, height, bounds, hour, daylight, blend, movingTiles, canSee,
-      { crew, visitors, animals });
+      { crew, visitors, animals }, season);
     if (animateFoliage) drawWindFoliage(g, s, large ? C.enclosedTiles(s) : landscapeRooms,
-      movingTiles, left, right, firstRow, lastRow, ambientMotion ? ambientTime : null, ink);
+      movingTiles, left, right, firstRow, lastRow, ambientMotion ? ambientTime : null, ink, season);
     if (!reduced) for (const work of activeWork.values()) {
       if (visibleTile(work.pos) && movingTiles.has(work.pos)) {
-        drawMovingTile(g, s, work, blend, ink);
+        snowDetail(g, season.snow, snow => drawMovingTile(g, s, work, blend, ink, snow));
       }
     }
     for (let row = firstRow; !lowDetail && row < lastRow; row++) for (let col = left; col < right; col++) {
@@ -4527,7 +4647,7 @@
       const open = C.doorAmount(s, pos, blend, reduced);
       if (tile.type === 'door') {
         const joinsTop = story() && C.walls.includes(s.tiles[pos - W]?.type);
-        illustration.portal(g, !!(turn & 1), open, s.weather === 'cold', joinsTop);
+        illustration.portal(g, !!(turn & 1), open, season.snow, joinsTop);
       } else {
         g.rotate(turn * Math.PI / 2);
         drawGateRails(g, open);
@@ -4538,17 +4658,24 @@
       if (s.tick > 4 && daylight < 1) {
         nightLights(g, s, view, width, height, bounds, 1 - daylight, ambientTime, reduced, canSee);
       }
-      illustration.weatherLight(g, s.weather, s.tick <= 4 ? 1 : daylight, ambientMotion ? ambientTime : 0,
+    }
+    for (const [sky, opacity] of skies) {
+      g.save();
+      g.globalAlpha *= opacity;
+      if (illustratedSky) illustration.weatherLight(g, sky, s.tick <= 4 ? 1 : daylight, ambientMotion ? ambientTime : 0,
         -mapX / view.scale, -mapY / view.scale, width / view.scale, height / view.scale);
-    }
-    if (s.tick > 4 && (!illustratedSky || s.weather === 'clear' && daylight > 0)) {
-      skyLight(g, s, hour, illustratedSky ? 1 : daylight,
+      if (s.tick > 4 && (!illustratedSky || sky === 'clear' && daylight > 0)) skyLight(g, sky, hour, illustratedSky ? 1 : daylight,
         -mapX / view.scale, -mapY / view.scale, width / view.scale, height / view.scale, !!lightingPass);
+      g.restore();
     }
+    const sun = (season.from === 'clear' ? 1-season.sky : 0) + (season.to === 'clear' ? season.sky : 0);
     if (ambientMotion && !lowDetail) for (let row = firstRow; row < lastRow; row++) for (let col = left; col < right; col++) {
       const pos = row * W + col, { type, floor } = s.tiles[pos];
-      if (illustratedSky && s.weather === 'clear' && !floor && (type === 'tree' || C.berryBush(s.tiles[pos]))) {
+      if (illustratedSky && sun > 0 && !floor && (type === 'tree' || C.berryBush(s.tiles[pos]))) {
+        g.save();
+        g.globalAlpha *= sun;
         illustration.pollen(g, col * T, row * T, pos, ambientTime, daylight);
+        g.restore();
       }
       if (!floor && wet(type)) waterRipple(g, col * T, row * T, pos, type, ambientTime, s.weather === 'storm', daylight);
     }
@@ -4865,6 +4992,17 @@
     for (const event of effects) if (event.fallen && event.motion && !lowDetail) {
       actors.push({ x: event.pos%W*T+12, y: Math.floor(event.pos / W) * T + 15, draw: () => drawFallenAnimal(g, event, timestamp, reduced, ink, layer) });
     }
+    for (const child of s.children ?? []) {
+      if (!child.appearance || !visibleTile(child.pos) && !visibleTile(child.from)) continue;
+      const motion = C.settlerMotion(s, child, blend);
+      const x = motion.point[0]*T+12, y = motion.point[1]*T+16;
+      actors.push({x,y,draw() {
+        g.save();
+        g.translate(x,y);
+        drawChild(g,s,child,motion,timestamp,ink,reduced,lowDetail,layer);
+        g.restore();
+      }});
+    }
     for (const c of [...crew, ...outsiders.keys()]) {
       const motion = C.settlerMotion(s, c, blend);
       const [col, row] = motion.point;
@@ -4978,7 +5116,7 @@
       const editingRoof=C.buildLayer(placing)==='roof';
       ColonyRoofs.draw(g,s,C,illustration,roofOverlay,bounds,view,terrainRevision,actors,{
         edit:placing || showAllStockpiles || beauty || temperature || zone || reinstall || penPreview,
-        target,canSee,daylight:s.tick>4 ? daylight : 1,time:ambientMotion && !reduced ? ambientTime : 0
+        target,canSee,season,daylight:s.tick>4 ? daylight : 1,time:ambientMotion && !reduced ? ambientTime : 0
       });
       if (editingRoof) {
         g.save();
@@ -4990,13 +5128,16 @@
     }
     actors.sort((a, b) => a.y - b.y);
     for (const actor of actors) actor.draw();
-    if (s.weather === 'fog' || s.weather === 'cold') {
-      if (s.weather === 'fog') {
+    for (const [sky, opacity] of skies) if (sky === 'fog' || sky === 'cold') {
+      g.save();
+      g.globalAlpha *= opacity;
+      if (sky === 'fog') {
         const top = -mapY / view.scale, span = height / view.scale;
         const haze = g.createLinearGradient(0, top, 0, top + span);
         haze.addColorStop(0, '#d4ddcf66'); haze.addColorStop(.56, '#b0c5b82b'); haze.addColorStop(1, '#b0c5b819');
         rect(g, haze, 0, top, WIDTH, span);
       } else rect(g, '#879fb31a', 0, 0, WIDTH, HEIGHT);
+      g.restore();
     }
     for (const fire of s.fires ?? []) if (visibleTile(fire.pos) && canSee(fire.pos)) {
       drawFire(g, fire, s.tiles[fire.pos], ambientTime, reduced, lowDetail, !!lightingPass, s.weather);
@@ -5030,7 +5171,7 @@
     g.restore();
     lightingPass?.draw(g, {
       width, height, x: mapX, y: mapY, worldWidth: WIDTH * view.scale, worldHeight: HEIGHT * view.scale, tilePixels,
-      weather: s.weather, daylight: s.tick > 4 ? daylight : Math.max(.64, daylight),
+      weather: s.weather, season, daylight: s.tick > 4 ? daylight : Math.max(.64, daylight),
       time: reduced ? 0 : (s.tick + blend) * C.tickDuration(s) * C.gameTimeScale, ink, sources: lights
     });
     if (ink) {
@@ -5063,14 +5204,16 @@
       g.lineWidth = 1;
       g.strokeRect(left, top, right - left, bottom - top);
     }
-    if (s.weather === 'heat' && daylight > 0) {
+    for (const [sky, opacity] of skies) {
+      if (sky === 'heat' && daylight > 0) {
+        g.save();
+        g.globalAlpha = daylight * .12 * opacity;
+        rect(g, '#ffa332', mapX, mapY, WIDTH * view.scale, HEIGHT * view.scale);
+        g.restore();
+      }
+      if (lowDetail || !opacity || !['rain', 'storm', 'cold', 'wind'].includes(sky)) continue;
       g.save();
-      g.globalAlpha = daylight * .12;
-      rect(g, '#ffa332', mapX, mapY, WIDTH * view.scale, HEIGHT * view.scale);
-      g.restore();
-    }
-    if (!lowDetail && ['rain', 'storm', 'cold', 'wind'].includes(s.weather)) {
-      g.save();
+      g.globalAlpha *= opacity;
       g.beginPath();
       g.rect(mapX, mapY, WIDTH * view.scale, HEIGHT * view.scale);
       {
@@ -5080,7 +5223,7 @@
         }
       }
       g.clip('evenodd');
-      if (s.weather === 'wind') {
+      if (sky === 'wind') {
         g.strokeStyle = '#e0edf064';
         g.lineWidth = 1.1;
         const time = reduced ? 0 : timestamp * .16;
@@ -5094,7 +5237,7 @@
           g.lineTo(x+60,y+3);
           g.stroke();
         }
-      } else precipitation(g, width, height, s.weather !== 'cold', reduced ? 0 : timestamp, s.weather === 'storm');
+      } else precipitation(g, width, height, sky !== 'cold', reduced ? 0 : timestamp, sky === 'storm');
       g.restore();
     }
     if (beauty?.reading && visibleTile(beauty.pos)) drawBeautyFocus(g, view, beauty.pos, beauty.reading.cells, beauty.room);

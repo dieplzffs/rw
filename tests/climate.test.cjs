@@ -60,6 +60,74 @@ test('outdoor readings follow the clock, the season and the four-day forecast wi
   assert.ok(C.outsideTemperature(s) < warm);
 });
 
+for (const mapVersion of [1,3]) test('snow settles and melts after the sky clears, including across reload on map '+mapVersion,()=>{
+  const {s}=fixture('heater',mapVersion);
+  s.tick=3*C.DAY-1;
+  s.weather='clear';
+  const before=C.outsideTemperature(s);
+  step(s);
+  assert.equal(s.weather,'cold');
+  assert.equal(C.seasonTransition(s).snow,0);
+  assert.ok(Math.abs(C.outsideTemperature(s)-before)<1);
+  step(s,8);
+  const middle=C.seasonTransition(s);
+  assert.equal(middle.sky,1);
+  assert.equal(middle.air,.5);
+  assert.ok(middle.snow>0 && middle.snow<.5);
+  const stored=reload(s);
+  assert.deepEqual(C.seasonTransition(stored),middle);
+  assert.equal(C.outsideTemperature(stored),C.outsideTemperature(s));
+  step(stored,12);
+  assert.equal(C.seasonTransition(stored).snow,1);
+  stored.tick=14*C.DAY-1;
+  const frozen=C.outsideTemperature(stored);
+  step(stored);
+  assert.equal(stored.weather,'clear');
+  assert.equal(C.seasonTransition(stored).snow,1);
+  assert.ok(Math.abs(C.outsideTemperature(stored)-frozen)<1);
+  step(stored,18);
+  assert.equal(C.seasonTransition(stored).snow,.5);
+  const thaw=reload(stored);
+  assert.deepEqual(C.seasonTransition(thaw),C.seasonTransition(stored));
+  step(thaw,18);
+  assert.equal(C.seasonTransition(thaw).snow,0);
+});
+
+test('season clock is continuous through consecutive frosts, thaw, heat and year rollover',()=>{
+  const {s}=fixture();
+  for (const [days,sky] of [[13,'cold'],[14,'cold'],[17,'clear'],[19,'heat'],[28,'rain']]) {
+    s.tick=days*C.DAY-1;
+    s.weather=sky;
+    let temp=C.outsideTemperature(s), cover=C.seasonTransition(s).snow;
+    step(s);
+    for (let i=0;i<38;i++) {
+      if (i) step(s);
+      const current=C.seasonTransition(s);
+      assert.ok(Math.abs(C.outsideTemperature(s)-temp)<3.5);
+      assert.ok(Math.abs(current.snow-cover)<.08);
+      if (days===13) assert.equal(current.snow,1);
+      const before=JSON.stringify(s.weatherShift);
+      const next=C.seasonTransition(s,.5);
+      assert.ok(next.snow>=Math.min(cover,current.snow) && next.snow<=Math.max(cover,current.snow));
+      assert.equal(JSON.stringify(s.weatherShift),before);
+      cover=current.snow;
+      temp=C.outsideTemperature(s);
+    }
+  }
+});
+
+test('legacy weather saves and manual weather previews use the matching settled terrain',()=>{
+  const s={tick:12,weather:'cold'};
+  assert.equal(C.seasonTransition(s).snow,1);
+  s.weatherShift={tick:0,from:'cold',to:'clear'};
+  assert.equal(C.seasonTransition(s).snow,1);
+  s.weather='clear';
+  assert.ok(C.seasonTransition(s).snow<1);
+  s.tick=0;
+  s.weatherShift.tick=90;
+  assert.equal(C.seasonTransition(s).snow,0);
+});
+
 for (const mapVersion of [1,3]) test('room heat, power reservations and a thermostat survive reload on map ' + mapVersion, () => {
   const { s, pos, W } = fixture('heater', mapVersion);
   const wood = s.stock.wood;

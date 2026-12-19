@@ -262,6 +262,41 @@ test('события и карты навыков принадлежат кон�
   assert.ok(!neighbour.task.path.includes(1118));
 });
 
+test('workshop freight follows the guest’s real supply route without disclosing it to another camp',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs');
+  const {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0], camp=C.campPosition(guest), store=camp+22;
+  world.visionEnabled=world.multiplayer=true;
+  guest.autoColony=false;
+  for(let y=-2;y<=2;y++) for(let x=-2;x<=24;x++) {
+    world.tiles[camp+x+y*C.W]={type:'grass',variant:0,colony:guest.id};
+  }
+  guest.piles=[];
+  guest.stacks=[{pos:store,key:'ironOre',amount:6}];
+  guest.stock.ironOre=6;
+  guest.research={active:null,progress:{},completed:['grid']};
+  guest.grid={line:null,charge:4,batches:0};
+  world.tiles[camp+2].type='smelter';
+  world.tiles[store].stockpile=true;
+  for(const [i,c] of guest.colonists.entries()) c.pos=c.from=camp+i*C.W;
+  assert.ok(execute(world,guest,'colonyCommand',[{kind:'industry',line:'iron'}]));
+  const memory=new Map(),initial=project(world,guest,memory);
+  const summary=initial.frame.changed.networkIndustry;
+  assert.equal(summary.supplyRun.status,'warehouse');
+  assert.ok(execute(world,guest,'setOrder',[summary.supplyRun.spot,'stockpile']));
+  const next=project(world,guest,memory,initial.previous);
+  const delivery=next.frame.changed.networkIndustry;
+  assert.equal(delivery.supplyRun.status,'ready');
+  assert.equal(delivery.supplyRun.source,undefined);
+  assert.equal(delivery.inputs,undefined);
+  assert.equal(C.industryStatus({networkPower:initial.frame.changed.networkPower,networkIndustry:delivery}).reason,delivery.reason);
+  assert.equal(project(world,world,new Map()).frame.changed.networkIndustry,undefined);
+  assert.ok(execute(world,guest,'colonyCommand',[{kind:'industry',line:null}]));
+  assert.ok(project(world,guest,memory,next.previous).frame.removed.includes('networkIndustry'));
+});
+
 test('гость управляет своей сетью, а сводка не раскрывает чужие постройки и температуру за туманом', () => {
   const C = require('../Colony/Web/sim.js').forMap(3);
   const { execute } = require('../server/commands.cjs');
@@ -351,6 +386,109 @@ test('только свой лагерь меняет койки и судьбу
   assert.ok(execute(w,guest,'prisonerAction',[person.id,'cancelForced']));
 });
 
+test('торговля не списывает руду игрока без согласия и не раскрывает чужой склад',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs'), {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0];
+  world.visionEnabled=world.multiplayer=guest.met=true;
+  world.research={completed:['stonecraft'],progress:{}};
+  world.stock.wood=30;
+  guest.autoColony=false;
+  guest.stock.ironOre=42;
+  const trade=()=>execute(world,world,'factionAction',[0,'ironOre']);
+  assert.equal(trade(),false);
+  assert.equal(guest.stock.ironOre,42);
+  assert.equal(world.stock.wood,30);
+  guest.autoColony=true;
+  const visible=project(world,world,new Map()).frame.changed.valley.groups[0];
+  assert.equal(visible.stock,undefined);
+  assert.equal(visible.networkTrade.ore.ironOre,'');
+  assert.ok(trade());
+  assert.equal(guest.stock.ironOre,38);
+  assert.equal(world.stock.wood,22);
+});
+
+test('лёгкая смена назначается только своему раненому и остаётся в его лагере',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs'),{project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0],person=guest.colonists[0];
+  world.visionEnabled=world.multiplayer=guest.met=true;
+  guest.autoColony=false;
+  person.injuries={leg:22};
+  const order={kind:'lightDuty',person:person.id,enabled:true};
+  assert.equal(execute(world,world,'colonyCommand',[order]),false);
+  assert.ok(execute(world,guest,'colonyCommand',[order]));
+  const own=project(world,guest,new Map()).frame.changed.colonists;
+  assert.equal(own.find(p=>p.id===person.id).lightDuty,true);
+  const visitor=project(world,world,new Map()).frame.changed.valley.groups[0];
+  assert.ok(!JSON.stringify(visitor).includes('injuries'));
+  assert.ok(!JSON.stringify(visitor).includes('lightDuty'));
+});
+
+test('опека и передача дела принадлежат своему лагерю, детские маршруты остаются у владельца',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs'), {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0], camp=C.campPosition(guest);
+  world.visionEnabled=world.multiplayer=true;
+  guest.autoColony=false;
+  for(let i=0;i<3;i++) world.tiles[camp-C.W*3+i]={type:'hut',variant:0,colony:C.colonyId(guest)};
+  guest.stock.food=100;
+  const [teacher,other]=guest.colonists;
+  teacher.skills.farm.level=3;
+  const send=(seat,order)=>execute(world,seat,'colonyCommand',[order]);
+  assert.ok(send(guest,{kind:'foster',person:teacher.id}));
+  const child=guest.children[0];
+  teacher.skills.research.level=2;
+  const study={kind:'studyTrade',person:teacher.id,child:child.id,job:'research'};
+  assert.equal(send(world,study),false);
+  assert.equal(send(guest,{...study,person:other.id}),false);
+  assert.ok(send(guest,study));
+  assert.equal(child.job,'research');
+  assert.equal(send(world,{kind:'guardian',person:world.colonists[0].id,child:child.id}),false);
+  assert.equal(send(guest,{kind:'guardian',person:world.colonists[0].id,child:child.id}),false);
+  assert.ok(send(guest,{kind:'guardian',person:other.id,child:child.id}));
+  delete teacher.nextWelcome;
+  assert.ok(send(guest,{kind:'apprentice',person:teacher.id}));
+  const student=guest.colonists.at(-1), order={kind:'handover',person:teacher.id,student:student.id};
+  assert.equal(send(world,order),false);
+  assert.ok(send(guest,order));
+  assert.equal(send(guest,order),false);
+  const frame=project(world,guest,new Map()).frame;
+  assert.equal(frame.changed.children[0].mentor,other.id);
+  assert.ok(!JSON.stringify(project(world,world,new Map()).frame).includes(child.name));
+});
+
+test('ожидание ребёнка доступно только своей паре и не публикуется для соседей',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs'), {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0], camp=C.campPosition(guest);
+  world.visionEnabled=world.multiplayer=true;
+  guest.autoColony=false;
+  for(let i=0;i<3;i++) world.tiles[camp-C.W*3+i]={type:'hut',variant:0,colony:C.colonyId(guest)};
+  guest.stock.food=100;
+  const [a,b]=guest.colonists;
+  a.skills.farm.level=3;
+  a.spouse=b.id; b.spouse=a.id;
+  guest.bonds={[Math.min(a.id,b.id)+':'+Math.max(a.id,b.id)]:6};
+  const send=(seat,order)=>execute(world,seat,'colonyCommand',[order]);
+  const order={kind:'planChild',person:a.id,partner:b.id};
+  assert.equal(send(world,order),false);
+  assert.equal(send(guest,{...order,partner:world.colonists[0].id}),false);
+  assert.equal(send(guest,order),true);
+  assert.equal(send(guest,order),false);
+  assert.equal(guest.stock.food,94);
+  const own=project(world,guest,new Map()).frame;
+  assert.equal(own.changed.expecting[0].due,7);
+  assert.equal(own.changed.colonists.find(p=>p.id===a.id).spouse,b.id);
+  const outside=JSON.stringify(project(world,world,new Map()).frame);
+  assert.ok(!outside.includes('"expecting"'));
+  assert.ok(!outside.includes('"spouse"'));
+});
+
 test('гость видит свободное место и свои материалы в очереди и отмечает лежанку только у себя', () => {
   const C = require('../Colony/Web/sim.js').forMap(3);
   const { execute } = require('../server/commands.cjs');
@@ -432,6 +570,104 @@ test('перенос, лечение и захват на сервере про�
   assert.equal(seat.valley.prisoners.length,0);
   assert.ok(issue(sick,'rescue',ally));
   assert.equal(sick.task.patient,ally.id);
+});
+
+test('причину задержки видит только свой лагерь, запрос чужому спасателю отклоняется',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs'),{project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0], [worker,patient]=guest.colonists;
+  const host=world.colonists[0], pos=C.campPosition(guest);
+  world.visionEnabled=world.multiplayer=guest.met=true;
+  guest.autoColony=false;
+  world.animals=[];
+  for (const [c,cell] of [[host,pos-1],[worker,pos],[patient,pos+1]]) {
+    c.from=c.pos=cell;
+    world.tiles[cell]={type:'grass',variant:0};
+  }
+  Object.assign(patient,{hp:18,casualty:{deadline:24,delay:'disabled'}});
+  const read=seat=>project(world,seat,new Map()).frame.changed;
+  assert.equal(read(guest).colonists.find(c=>c.id===patient.id).casualty.delay,'disabled');
+  const visitor=read(world).valley.groups[0].members.find(c=>c.id===patient.id);
+  assert.ok(visitor.casualty);
+  assert.equal(visitor.casualty.delay,undefined);
+  const order={kind:'carry',job:'rescue',person:worker.id,target:patient.id};
+  assert.equal(execute(world,world,'colonyCommand',[order]),false);
+  assert.ok(execute(world,guest,'colonyCommand',[order]));
+  const own=read(guest).colonists;
+  assert.equal(own.find(c=>c.id===patient.id).casualty.delay,undefined);
+  assert.equal(own.find(c=>c.id===worker.id).task.manual,true);
+  assert.ok(!read(world).valley.groups[0].members.some(c=>c.task?.patient===patient.id));
+});
+
+test('оба лагеря и подключившийся гость видят одну стадию оттепели и температуру',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0], memory=new Map();
+  world.visionEnabled=world.multiplayer=true;
+  world.tick=14*C.DAY-1;
+  world.weather='cold';
+  world.pause=guest.autoColony=false;
+  const initial=project(world,guest,memory);
+  for(let i=0;i<10;i++) assert.ok(C.advance(world,C.emptyMeta()));
+  const change=project(world,guest,memory,initial.previous).frame.changed;
+  const joined=project(world,guest,new Map()).frame.changed;
+  assert.equal(change.weatherShift.from,'cold');
+  assert.equal(change.weatherShift.to,'clear');
+  assert.deepEqual(joined.weatherShift,change.weatherShift);
+  for(const seat of [guest,joined]) {
+    assert.deepEqual(C.seasonTransition(seat),C.seasonTransition(world));
+    assert.equal(C.outsideTemperature(seat),C.outsideTemperature(world));
+  }
+});
+
+test('прогноз питания гостя учитывает только его запасы и подтверждённый сервером паёк',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs');
+  const {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0];
+  world.visionEnabled=world.multiplayer=true;
+  guest.autoColony=false;
+  world.tick=3*C.DAY-4;
+  guest.stock.food=9;
+  world.stock.food=50;
+  const read=()=>C.rationForecast(project(world,guest,new Map()).frame.changed);
+  assert.deepEqual(read(),C.rationForecast(guest));
+  assert.equal(read().firstGap.tick,184);
+  const host=C.rationForecast(world);
+  assert.equal(execute(world,guest,'colonyCommand',[{kind:'rations',plan:'extra'}]),false);
+  assert.ok(execute(world,guest,'colonyCommand',[{kind:'rations',plan:'light'}]));
+  assert.equal(read().missing,0);
+  assert.deepEqual(C.rationForecast(world),host);
+  assert.equal(world.rations,'full');
+});
+
+test('приоритет доставки гостя и имя переносчика остаются в его лагере',()=>{
+  const C=require('../Colony/Web/sim.js').forMap(3);
+  const {execute}=require('../server/commands.cjs');
+  const {project}=require('../server/projection.cjs');
+  const world=C.create(1537,undefined,{scenario:'pioneers',colonySlots:['bot']});
+  const guest=world.valley.groups[0],worker=guest.colonists[0],pos=C.campPosition(guest)+1;
+  world.visionEnabled=world.multiplayer=true;
+  guest.autoColony=false;
+  guest.piles=[{pos,key:'roots',amount:7}];
+  world.piles=[{pos:C.campPosition(world)+1,key:'roots',amount:4}];
+  world.tiles[pos]={type:'grass',variant:0};
+  const read=()=>{
+    const {changed,tiles}=project(world,guest,new Map()).frame;
+    changed.tiles=Array.from({length:C.W*C.H},()=>({type:'grass',biome:'meadow',variant:0}));
+    for (const [pos,tile] of tiles) changed.tiles[pos]=tile;
+    return C.foodRecovery(changed);
+  };
+  assert.equal(read().loose.pos,pos);
+  assert.ok(execute(world,guest,'prioritizePile',[pos,'roots']));
+  assert.equal(read().shipment.status,'queued');
+  assert.equal(world.piles[0].urgent,undefined);
+  worker.task={job:'haul',pos,key:'roots',path:[pos]};
+  assert.equal(read().shipment.worker,worker.id);
+  assert.equal(C.foodRecovery(world).shipment,undefined);
 });
 
 test('массовая смена посевов меняет только поля отправителя', () => {

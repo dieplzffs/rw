@@ -9,6 +9,19 @@ const Sim = require('../Colony/Web/sim.js');
 const C = { ...Sim, create: (seed, meta, options) => Sim.create(seed, meta, { mapVersion: 1, ...options }) };
 
 const gameWait = milliseconds => milliseconds * .5 / Sim.gameTimeScale;
+// Long gameplay checks need every simulation step, but rendering every
+// intermediate 16 ms canvas frame can time out on a busy test machine.
+// Stay below the game's catch-up cap, even at 6x. Animation and speed
+// checks use the normal frame-by-frame clock.
+async function advancePlayClock(page, duration, state) {
+  const interval = Math.min(256, Math.floor(C.tickDuration(state)/6));
+  // The first callback after a reload establishes the frame origin.
+  const warmup = Math.min(32, Math.ceil(duration));
+  await page.clock.runFor(warmup);
+  for(let remaining=Math.ceil(duration)-warmup; remaining>0; remaining-=interval) {
+    await page.clock.fastForward(Math.min(remaining,interval));
+  }
+}
 const key = 'amber-hollow-v1';
 const server = preview();
 const fixture = { state: C.create(711, C.emptyMeta(), { scenario: 'pioneers' }), meta: C.emptyMeta() };
@@ -288,7 +301,9 @@ test('the phone kitchen inspector follows its cook from collecting ingredients t
   const [cook, ...others] = state.colonists;
   cook.pos = cook.from = camp;
   for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state, cook.id, branch, branch === 'cook' ? 1 : 0);
-  others.forEach(person => C.setDraft(state, person.id, true));
+  // Loading clears the obsolete draft flag. Disable jobs explicitly so a
+  // second worker cannot add berries during this single-ingredient recipe.
+  for (const person of others) for (const branch of Object.keys(C.workTypes)) C.setWorkPriority(state,person.id,branch,0);
   state.animals = []; state.piles = [];
   state.stacks = [{ pos: camp - 3, key: 'meat-boar', amount: 1 }];
   state.stock.food = 1;
@@ -535,6 +550,37 @@ test('a phone blueprint has live worker and partial delivery status', async t =>
   const saved = (await snapshot(page)).state;
   assert.ok(saved.piles.some(item => item.pos === kitchen && item.key === 'wood' && item.amount === 2));
   assert.equal(saved.tiles[kitchen].order, undefined);
+});
+
+test('a narrow phone can inspect a known den from the paused construction queue',async t=>{
+  const engine=await webkit.launch();
+  t.after(()=>engine.close());
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers'});
+  const camp=C.campPosition(state),site=camp+5,den=camp+12;
+  state.tiles[site]={type:'grass',variant:0};
+  state.outposts.watchDen={pos:den};
+  state.visionEnabled=true;
+  state.colonists[0].pos=state.colonists[0].from=camp+6;
+  state.pause=true;
+  assert.ok(C.setOrder(state,site,'wall'));
+  assert.equal(C.constructionQueue(state,true).find(row=>row.pos===site).den,'watchDen');
+  const page=await mobile(t,{state,meta},false,engine);
+  await page.setViewportSize({width:320,height:568});
+  await tap(page,'Стройка');
+  await tap(page,'Очередь');
+  const sheet=page.locator('#sheet');
+  const button=sheet.getByRole('button',{name:/^Показать логово/});
+  await button.waitFor();
+  assert.match(await sheet.innerText(),/Работы приостановлены · рядом логово/);
+  assert.ok(await button.evaluate(n=>n.clientHeight>=44 && n.scrollWidth<=n.clientWidth));
+  assert.ok(await sheet.evaluate(n=>n.scrollWidth<=n.clientWidth));
+  if(process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber-den.png'),scale:'css'
+  });
+  await button.tap();
+  await page.locator('#sheet[data-panel="patrol"]').waitFor();
+  assert.match(await sheet.innerText(),/В радиусе 9 клеток/);
+  assert.equal((await snapshot(page)).state.tiles[site].order,'wall');
 });
 
 test('a completed blueprint leaves the open construction queue while the next row stays in place', async t => {
@@ -913,6 +959,91 @@ test('phone triage shows a casualty, saves rescue priority and keeps time runnin
   assert.ok(savedPatient.hp >= 38);
   assert.equal(savedPatient.pos, bed);
   assert.equal(savedPatient.task.job, 'convalesce');
+});
+
+test('phone triage explains delays, previews a route and sends a selected responder on narrow WebKit', async t=>{
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers',colonyCount:1});
+  const [patient,near,far]=state.colonists, camp=C.campPosition(state);
+  for(let i=0;i<10;i++) state.tiles[camp+i]={variant:0,type:'grass'};
+  for (const [c,cell] of [[patient,camp],[near,camp+2],[far,camp+9]]) {
+    c.pos=c.from=cell;
+    C.setWorkPriority(state,c.id,'heal',0);
+  }
+  Object.assign(patient,{hp:18,casualty:{deadline:6}});
+  state.animals=[];
+  state.pause=false;
+  assert.ok(C.advance(state,meta));
+  state.pause=true;
+  const safari=await webkit.launch();
+  t.after(()=>safari.close());
+  const page=await mobile(t,{state,meta},false,safari);
+  page.setDefaultTimeout(gameWait(14000));
+  await page.setViewportSize({width:320,height:568});
+  const openTriage=async()=>{
+    await tap(page,'Меню');
+    await tap(page,/^Раненые и больные/);
+  };
+  await openTriage();
+  const sheet=page.locator('#sheet');
+  await sheet.getByText(/Включите работу «Медицина»/).waitFor();
+  await tap(page,/^Назначить медиков/);
+  await page.locator('.work-list .work-row').first().waitFor();
+  await tap(page,'Закрыть');
+  await openTriage();
+  await sheet.getByRole('button',{name:new RegExp(patient.name)}).tap();
+  const select=sheet.getByRole('combobox',{name:'Выбрать спасателя'});
+  const send=sheet.getByRole('button',{name:/^Отправить на помощь/});
+  await select.selectOption(String(far.id));
+  assert.ok(await send.isDisabled());
+  assert.match(await send.innerText(),/Не успевает/);
+  await select.selectOption(String(near.id));
+  assert.ok(await send.isEnabled());
+  assert.match(await send.innerText(),/примерно через 1,5 ч.*осталось 2,5 ч/);
+  await send.scrollIntoViewIfNeeded();
+  for (const control of [select,send]) {
+    const box=await control.boundingBox();
+    assert.ok(box.height>=44 && box.x>=0 && box.x+box.width<=320);
+  }
+  assert.ok(await sheet.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_rescue.png'),scale:'css'
+  });
+  await send.tap();
+  await sheet.getByText(/идёт на помощь.*1,5 ч.*осталось 2,5 ч/).waitFor();
+  await page.reload();
+  const saved=(await snapshot(page)).state;
+  assert.equal(saved.colonists[1].task.patient,patient.id);
+  assert.equal(saved.colonists[1].task.manual,true);
+  await openTriage();
+  await sheet.getByText(/идёт на помощь.*1,5 ч/).waitFor();
+});
+
+test('phone triage replaces a stalled manual rescue only after the player confirms a second helper',async t=>{
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers',colonyCount:1});
+  const [patient,first,second]=state.colonists, camp=C.campPosition(state);
+  for(let i=-1;i<=3;i++) state.tiles[camp+i]={variant:0,type:'grass'};
+  for(const [c,pos] of [[patient,camp+2],[first,camp],[second,camp+3]]) c.pos=c.from=pos;
+  state.animals=[];
+  state.pause=true;
+  Object.assign(patient,{hp:18,casualty:{deadline:24}});
+  first.task={job:'rescue',manual:true,patient:patient.id,path:[camp+1,patient.pos],pos:patient.pos,blockedTicks:2};
+  const page=await mobile(t,{state,meta});
+  const sheet=page.locator('#sheet');
+  await tap(page,'Меню');
+  await tap(page,/^Раненые и больные/);
+  const row=sheet.getByRole('button',{name:new RegExp(patient.name)});
+  assert.match(await row.innerText(),/проход занят/);
+  assert.doesNotMatch(await row.innerText(),/примерно через/);
+  await row.tap();
+  await sheet.getByRole('combobox',{name:'Выбрать спасателя'}).selectOption(String(second.id));
+  const send=sheet.getByRole('button',{name:/^Отправить на помощь/});
+  assert.match(await send.innerText(),/Заменит другого спасателя/);
+  assert.equal((await snapshot(page)).state.colonists[1].task.patient,patient.id);
+  await send.tap();
+  const after=(await snapshot(page)).state;
+  assert.equal(after.colonists[1].task,null);
+  assert.equal(after.colonists[2].task.patient,patient.id);
+  assert.ok(after.colonists[2].task.manual);
 });
 
 test('the touch speed button cycles through 1×, 3× and 6× and restores the choice on reload', async t => {
@@ -1408,6 +1539,114 @@ test('phone science panel explains costs, powers a line and remembers a paused p
   assert.equal((await snapshot(page)).state.research.active, 'stonecraft');
 });
 
+test('phone workshop supply marks nearby storage without opening the build menu',async t=>{
+  const engine=await webkit.launch();
+  t.after(()=>engine.close());
+  const {s,meta,C}=require('./workshop-fixture.cjs').joinedWorkshops(1,{warehouse:false});
+  const {spot}=C.industryStatus(s).supplyRun;
+  s.pause=true;
+  const page=await mobile(t,{state:s,meta},false,engine);
+  await page.setViewportSize({width:320,height:568});
+  await page.keyboard.press('F3');
+  const panel=page.locator('.power-panel');
+  await panel.locator('summary').tap();
+  const action=panel.locator('.line-supply');
+  assert.match(await action.innerText(),/Разметить склад у цеха/);
+  await action.tap();
+  assert.match(await action.innerText(),/Показать сырьё/);
+  assert.match(await action.innerText(),/0 \/ 2 железной руды/);
+  assert.ok(await action.evaluate(n=>n.scrollWidth<=n.clientWidth && n.clientHeight>=44));
+  const next=(await snapshot(page)).state;
+  assert.equal(next.tiles[spot].stockpile,true);
+  assert.deepEqual([next.stock.ironOre,next.grid.batches,next.grid.charge],[6,0,4]);
+});
+
+test('phone workshop points to a trapped carrier or opens hauling assignments when nobody is on duty',async t=>{
+  const {s,meta,home,C}=require('./workshop-fixture.cjs').joinedWorkshops();
+  const [worker,...others]=s.colonists;
+  for(const person of others) C.setWorkPriority(s,person.id,'haul',0);
+  worker.pos=worker.from=home+8;
+  for(const offset of [1,-1,C.W,-C.W]) s.tiles[worker.pos+offset].type='wall';
+  s.pause=true;
+  const page=await mobile(t,{state:s,meta});
+  await page.setViewportSize({width:320,height:568});
+  const supply=page.locator('.line-supply');
+  const openLine=async()=>{
+    await page.keyboard.press('F3');
+    await page.locator('.power-panel summary').tap();
+  };
+  await openLine();
+  assert.match(await supply.innerText(),/Откройте проход/);
+  assert.ok((await supply.innerText()).includes(worker.name));
+  assert.ok(await supply.evaluate(n=>n.scrollWidth<=n.clientWidth));
+  await supply.tap();
+  await page.locator('#sheet[data-panel="person"]').waitFor();
+  C.setWorkPriority(s,worker.id,'haul',0);
+  await page.evaluate(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key,value:{state:s,meta}});
+  await page.reload();
+  await openLine();
+  assert.match(await supply.innerText(),/Назначить переносчика/);
+  await supply.tap();
+  await page.locator('#sheet[data-panel="workBranch"]').waitFor();
+  assert.ok((await page.locator('#sheet').innerText()).includes(C.workTypes.haul.name));
+});
+
+test('phone workshop explains a paused shipment instead of reporting a walk to an unknown destination',async t=>{
+  const {s,meta,C}=require('./workshop-fixture.cjs').joinedWorkshops();
+  assert.ok(C.advance(s,meta));
+  const worker=s.colonists.find(c=>c.task?.freight);
+  s.weather='cold';
+  worker.task={job:'shelter',pos:worker.pos,path:[]};
+  s.pause=true;
+  const page=await mobile(t,{state:s,meta});
+  await page.setViewportSize({width:320,height:568});
+  await page.keyboard.press('F3');
+  await page.locator('.power-panel summary').tap();
+  const supply=page.locator('.line-supply');
+  assert.equal(await supply.getAttribute('data-status'),'paused');
+  assert.match(await supply.innerText(),/2 железной руды · Пережидает мороз/);
+  assert.ok(await supply.evaluate(n=>n.scrollWidth<=n.clientWidth));
+  await supply.tap();
+  await page.locator('#sheet[data-panel="person"]').waitFor();
+  assert.ok((await page.locator('#sheet').innerText()).includes(worker.name));
+});
+
+test('phone workshop freight links to the carrier and gives a priority action for a blocked outlet',async t=>{
+  const {s,meta,C,station}=require('./workshop-fixture.cjs').joinedWorkshops();
+  assert.ok(C.advance(s,meta));
+  const carrier=s.colonists.find(c=>c.task?.freight);
+  s.pause=true;
+  const page=await mobile(t,{state:s,meta});
+  await page.setViewportSize({width:320,height:568});
+  const openLine=async()=>{
+    await page.keyboard.press('F3');
+    await page.locator('.power-panel summary').tap();
+  };
+  await openLine();
+  const supply=page.locator('.line-supply');
+  assert.ok((await supply.innerText()).includes(carrier.name));
+  assert.match(await supply.innerText(),/2 железной руды · до склада/);
+  await supply.evaluate(n=>n.scrollIntoView({block:'center'}));
+  assert.ok(await page.locator('#sheet').evaluate(n=>n.scrollWidth<=n.clientWidth));
+  if(process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber-workshop.png'),scale:'css'
+  });
+  await supply.tap();
+  await page.locator('#sheet[data-panel="person"]').waitFor();
+  assert.ok((await page.locator('#sheet').innerText()).includes(carrier.name));
+  s.pause=false;
+  for(let i=0;i<80 && !s.grid.batches;i++) assert.ok(C.advance(s,meta));
+  assert.equal(s.grid.batches,1);
+  s.pause=true;
+  await page.evaluate(({key,value})=>localStorage.setItem(key,JSON.stringify(value)),{key,value:{state:s,meta}});
+  await page.reload();
+  await openLine();
+  assert.match(await supply.innerText(),/Унести продукцию в первую очередь/);
+  await supply.tap();
+  const saved=(await snapshot(page)).state;
+  assert.ok(saved.piles.find(item=>item.pos===C.productionCell(s,station)).urgent);
+});
+
 test('phone grid controls open from a generator and persist dispatch and fuel choices', async t => {
   const state = C.create(711, undefined, { scenario:'pioneers', colonyCount:1 });
   const pos = C.home - C.W;
@@ -1441,6 +1680,140 @@ test('phone grid controls open from a generator and persist dispatch and fuel ch
   assert.equal((await snapshot(page)).state.grid.fuelMode,'off');
 });
 
+test('phone generations show the child in three lighting conditions and let the family change guardian', async t => {
+  const state=C.create(711), meta=C.emptyMeta(), camp=C.campPosition(state);
+  state.stock.food=100;
+  const [first,other]=state.colonists;
+  for (const p of [first,other]) p.skills.farm.level=3;
+  for (let i=0;i<3;i++) state.tiles[camp-3*C.W+i].type='hut';
+  assert.ok(C.colonyCommand(state,-1,{kind:'foster',person:first.id}));
+  const [child]=state.children;
+  child.pos=child.from=camp+2;
+  child.outing={pos:child.pos,path:[],kind:'study',planned:0};
+  child.raised=9;
+  child.lessons=4;
+  state.tiles[child.pos]={type:'grass',variant:0};
+  for (const [sky,tick] of [['clear',12],['storm',16],['cold',38]]) {
+    state.weather=sky; state.tick=tick;
+    const page=await mobile(t,{state,meta});
+    const shot=async label=>{
+      if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+        path:resolve(require('node:os').tmpdir(),'amber_family_'+label+'.png'),scale:'css'
+      });
+    };
+    await page.locator('#play').waitFor();
+    await shot(sky);
+    if (sky!=='clear') continue;
+    await page.touchscreen.tap(268,422);
+    const sheet=page.locator('#sheet[data-panel=family]');
+    await sheet.getByText('Сытые дни · 9 из 28').waitFor();
+    await sheet.getByText(/18 опыта при взрослении/).waitFor();
+    assert.ok(await sheet.evaluate(el=>el.clientWidth>=el.scrollWidth));
+    await shot('card');
+    await sheet.getByText('Сменить опекуна').tap();
+    await sheet.getByRole('button',{name:new RegExp('^'+other.name)}).tap();
+    assert.equal((await snapshot(page)).state.children[0].mentor,other.id);
+    await page.reload();
+    await tap(page,'Время и цель экспедиции');
+    await tap(page,/^Дети под опекой/);
+    await tap(page,new RegExp('^'+child.name));
+    await tap(page,new RegExp('^Опекун.*'+other.name));
+    await page.locator('#sheet[data-panel=person]').getByRole('heading',{name:new RegExp(other.name)}).waitFor();
+  }
+});
+
+test('phone family planning reserves one place and the family tree links both parents after birth', async t => {
+  const state=C.create(711), meta=C.emptyMeta(), [a,b]=state.colonists;
+  state.stock.food=100;
+  state.incidents.next=state.threats.next=99999;
+  a.skills.farm.level=3;
+  a.skills.research.level=2;
+  a.spouse=b.id; b.spouse=a.id;
+  state.bonds={'0:1':6};
+  for(let i=0;i<3;i++) state.tiles[C.home-3*C.W+i].type='hut';
+  const safari=await webkit.launch();
+  t.after(()=>safari.close());
+  const page=await mobile(t,{state,meta},false,safari);
+  const narrow={width:320,height:568};
+  await page.setViewportSize(narrow);
+  await tap(page,'Время и цель экспедиции');
+  await tap(page,/^Семьи и дети/);
+  await tap(page,new RegExp('^'+a.name+' и '+b.name));
+  const plan=page.locator('.family-home');
+  await plan.getByText('В паре · '+b.name).waitFor();
+  await plan.getByRole('button',{name:/Планировать ребёнка/}).tap();
+  await plan.getByText('Ждём ребёнка · день 7').waitFor();
+  await page.reload();
+  const saved=await snapshot(page);
+  assert.equal(saved.state.expecting.length,1);
+  assert.equal(saved.state.stock.food,94);
+  await tap(page,'Время и цель экспедиции');
+  await tap(page,/^Семьи и дети/);
+  await page.getByText('Ждут ребёнка · день 7').waitFor();
+  assert.equal(await page.locator('#sheet .family-list .action').count(),1);
+  const world=saved.state;
+  world.pause=false;
+  for(let n=1;n<=C.pregnancyDays;n++) {
+    world.tick=n*C.DAY-1;
+    assert.ok(C.advance(world,meta));
+  }
+  world.pause=true;
+  const child=world.children[0];
+  const screen=await mobile(t,{state:world,meta},false,safari);
+  await screen.setViewportSize(narrow);
+  await tap(screen,'Время и цель экспедиции');
+  await tap(screen,/^Дети под опекой/);
+  await tap(screen,new RegExp('^'+child.name));
+  const sheet=screen.locator('#sheet[data-panel=family]');
+  await sheet.getByText('Сытые дни · 0 из 63').waitFor();
+  assert.equal(await sheet.getByText('Ночлег без крыши',{exact:false}).count(),0);
+  await sheet.getByText('Семейное древо').tap();
+  await sheet.getByText('Родители · поколение 1').first().waitFor();
+  assert.equal(await sheet.locator('.family-tree .kin').count(),2);
+  assert.ok(await sheet.evaluate(el=>el.clientWidth>=el.scrollWidth));
+  if (process.env.AMBER_SCREENSHOTS) await screen.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_family_tree.png'),scale:'css'
+  });
+  await sheet.locator('.family-tree').getByRole('button',{name:new RegExp(b.name)}).tap();
+  const person=screen.locator('#sheet[data-panel=person]');
+  await person.getByRole('heading',{name:new RegExp(b.name)}).waitFor();
+  await person.getByText('Семья и ученики').tap();
+  await person.getByText('Семейное древо').tap();
+  await person.locator('.family-tree').getByRole('button',{name:new RegExp(child.name)}).tap();
+  await sheet.getByText('Сытые дни · 0 из 63').waitFor();
+  await sheet.getByText('Выбрать ремесло').tap();
+  await sheet.getByRole('button',{name:/^Наука/}).tap();
+  await sheet.getByText('Уроки с шести лет · Наука').waitFor();
+  assert.equal((await snapshot(screen)).state.children[0].job,'research');
+  const school=(await snapshot(screen)).state;
+  const pupil=school.children[0];
+  pupil.raised=C.growingDays(pupil)-1;
+  pupil.lessons=7;
+  school.pause=false;
+  school.tick+=C.DAY-1;
+  assert.ok(C.advance(school,meta));
+  school.pause=true;
+  const graduate=await mobile(t,{state:school,meta},false,safari);
+  await graduate.setViewportSize(narrow);
+  await graduate.locator('.person').last().tap();
+  await graduate.getByText(/Любознательность · Наука/).waitFor();
+  await graduate.getByText('Семья и ученики').tap();
+  const graduatePanel=graduate.locator('#sheet[data-panel=person]');
+  assert.ok(await graduatePanel.evaluate(el=>el.clientWidth>=el.scrollWidth));
+  if (process.env.AMBER_SCREENSHOTS) {
+    child.pos=child.from=C.home+2;
+    child.outing={pos:child.pos,path:[],kind:'sleep',planned:world.tick};
+    world.tiles[child.pos]={type:'grass',variant:0};
+    for (const [sky,tick] of [['clear',12],['storm',16],['cold',38]]) {
+      world.weather=sky;
+      world.tick=child.bornAt+tick;
+      const scene=await mobile(t,{state:world,meta});
+      await scene.locator('#play').waitFor();
+      await scene.screenshot({path:resolve(require('node:os').tmpdir(),'amber_infant_'+sky+'.png'),scale:'css'});
+    }
+  }
+});
+
 test('phone household shows history, recruits a skilled apprentice and saves the roster', async t => {
   const state = C.create(711), meta = C.emptyMeta();
   state.stock.food = 60;
@@ -1457,6 +1830,16 @@ test('phone household shows history, recruits a skilled apprentice and saves the
   await page.reload();
   assert.equal(await page.locator('.person').count(), 4);
   assert.equal((await snapshot(page)).state.colonists[3].job, 'research');
+  await page.locator('.person').first().tap();
+  await sheet.getByText('Семья и ученики').tap();
+  await sheet.getByRole('button',{name:/^Передать дело/}).tap();
+  const loaded=(await snapshot(page)).state;
+  assert.equal(loaded.colonists[3].inherited.from,loaded.colonists[0].id);
+  assert.equal(loaded.colonists[3].skills.research.xp,13);
+  await page.locator('#close').tap();
+  await page.locator('.person').last().tap();
+  await sheet.getByText('Семья и ученики').tap();
+  await sheet.getByText('Наука · '+loaded.colonists[0].name+' → '+loaded.colonists[3].name).waitFor();
 });
 
 test('equipment slots show a live outfit and remember independent orders on a phone', async t => {
@@ -1713,6 +2096,67 @@ test('a phone tree inspector shows the real percentage and leaves the bar above 
   assert.ok(sheet.y+sheet.height<370 || sheet.y>440);
 });
 
+test('the phone frame measurement can start, pause and clear without saving timing samples',async t=>{
+  const page=await mobile(t);
+  await page.setViewportSize({width:320,height:568});
+  const graphics=async()=>{
+    await tap(page,'Меню');
+    await tap(page,/^Графика/);
+  };
+  await graphics();
+  await tap(page,/^Измерить плавность/);
+  await tap(page,'Запустить время');
+  await page.waitForFunction(()=>document.querySelector('#play').getAttribute('aria-label')==='Пауза');
+  await page.waitForTimeout(1400);
+  await tap(page,'Пауза');
+  await graphics();
+  const sheet=page.locator('#sheet');
+  assert.match(await sheet.innerText(),/Идёт замер.*кадр\/с/);
+  assert.match(await sheet.innerText(),/интервалов между кадрами/);
+  assert.ok(await sheet.evaluate(el=>el.clientWidth>=el.scrollWidth));
+  await tap(page,/^Отменить замер/);
+  await sheet.getByRole('button',{name:/^Измерить плавность/}).waitFor();
+  assert.doesNotMatch(JSON.stringify(await snapshot(page)),/drawP95|frameP95|tickP95/);
+});
+
+test('browser storage refusal leaves the last save intact and offers a working retry', async t=>{
+  const page=await mobile(t);
+  const before=await snapshot(page);
+  await page.evaluate(()=>{
+    window.restoreStorage=Storage.prototype.setItem;
+    Storage.prototype.setItem=()=>{throw new DOMException('Full','QuotaExceededError');};
+  });
+  await tap(page,/^Лагерь$/);
+  await tap(page,/^Беречь пищу/);
+  assert.equal((await snapshot(page)).state.rations,before.state.rations);
+  await tap(page,'Закрыть');
+  await page.locator('#save-error').waitFor();
+  await tap(page,/^Скрыть ошибку/);
+  assert.ok(await page.locator('#save-error').isHidden());
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await page.locator('#save-error').waitFor();
+  await page.evaluate(()=>{Storage.prototype.setItem=window.restoreStorage;});
+  await tap(page,'Повторить сохранение');
+  assert.ok(await page.locator('#save-error').isHidden());
+  assert.equal((await snapshot(page)).state.rations,'light');
+});
+
+test('a resident at risk shows the departure deadline on the phone and can plan a break', async t => {
+  const state=C.create(711), c=state.colonists[0];
+  Object.assign(c,{mood:9,distress:15,recreation:10,energy:90,hunger:0});
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.setViewportSize({width:320,height:568});
+  const person=page.locator('.person').first();
+  await person.locator('[data-need="departure"]').waitFor();
+  await person.tap();
+  await tap(page,/Может уйти · через 4,5 ч/);
+  const panel=page.locator('.pastime-detail');
+  assert.match(await panel.innerText(),/выше 12.*тихий отдых/);
+  assert.ok(await panel.evaluate(el=>el.clientWidth>=el.scrollWidth));
+  await panel.getByRole('button',{name:'Тихий отдых'}).tap();
+  assert.equal((await snapshot(page)).state.colonists[0].leisurePlan,'view');
+});
+
 test('a phone leisure card shows memories and persists a single planned outing', async t => {
   const state=C.create(711), c=state.colonists[0];
   c.recreation=32;
@@ -1887,6 +2331,29 @@ test('right click moves a generator and directly assigns a loose stack to the se
   const [actor]=(await snapshot(page)).state.colonists;
   assert.equal(actor.task.job,'haul');
   assert.equal(actor.task.key,'stone');
+});
+
+test('phone recovery explains both injuries, estimates bed rest and saves light duty', async t=>{
+  const state=C.create(711,undefined,{scenario:'pioneers',colonyCount:1});
+  const c=state.colonists[0];
+  c.injuries={leg:48,hand:32};
+  state.pause=true;
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await tap(page,'Меню');
+  await tap(page,/^Раненые и больные/);
+  await page.locator('.care-queue button:visible').first().tap();
+  const box=page.locator('.injury-card');
+  assert.match(await box.innerText(),/Кисть.*Нога/);
+  assert.match(await box.innerText(),/без нагрузки 12 ч, в кровати 6 ч, в лазарете 4 ч/);
+  await tap(page,/^Лёгкая смена/);
+  assert.equal((await snapshot(page)).state.colonists[0].lightDuty,true);
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber_recovery.png'),scale:'css'
+  });
+  await page.reload();
+  await page.locator('.person').first().tap();
+  await tap(page,/^Снять лёгкую смену/);
+  assert.equal((await snapshot(page)).state.colonists[0].lightDuty,undefined);
 });
 
 test('phone triage prioritizes the nearest deadline and calls a medic for illness', async t=>{
@@ -3238,6 +3705,45 @@ test('the first camp forecast opens work priorities and points to the nearest cr
   await page.locator('#sheet[data-panel="fields"]').waitFor();
 });
 
+test('a narrow phone can preview the frost meal, save a lighter ration and restore lunch', async t => {
+  const engine=await webkit.launch();
+  t.after(()=>engine.close());
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers'});
+  state.tick=3*C.DAY-4;
+  state.stock.food=9;
+  state.weather='clear';
+  state.pause=true;
+  const page=await mobile(t,{state,meta},false,engine);
+  await page.setViewportSize({width:320,height:668});
+  const openBudget=async()=>{
+    await page.locator('#food-supplies').tap();
+    await tap(page,/^Питание на сутки/);
+  };
+  await openBudget();
+  const forecast=page.locator('.meal-forecast');
+  const rows=page.locator('.meal-schedule > div');
+  assert.equal(await rows.count(),4);
+  assert.match(await forecast.innerText(),/День 4 · 02:00 · не хватит 3 порций/);
+  assert.match(await rows.last().innerText(),/Мороз/);
+  assert.ok(await forecast.evaluate(node=>node.scrollWidth<=node.clientWidth));
+  assert.match(await page.getByRole('button',{name:/^Беречь пищу/}).innerText(),/сэкономим 3 порции · хватит на сутки/);
+  if (process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber-meal-forecast.png')
+  });
+  await tap(page,/^Беречь пищу/);
+  assert.equal(await rows.count(),3);
+  assert.equal(await forecast.getAttribute('data-risk'),'false');
+  await page.reload();
+  await openBudget();
+  assert.match(await page.getByRole('button',{name:/^Вернуть полный паёк/}).innerText(),/На обед ещё 3 порции · не хватит 3 порций/);
+  await tap(page,/^Вернуть полный паёк/);
+  assert.equal(await forecast.getAttribute('data-risk'),'true');
+  const saved=(await snapshot(page)).state;
+  assert.equal(saved.rations,'full');
+  assert.equal(saved.tick,state.tick);
+  assert.equal(saved.stock.food,9);
+});
+
 test('a food shortage offers nearby supplies, berries and a ration decision without unpausing', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta, { scenario: 'pioneers' });
   const camp = C.campPosition(state), pile = camp + C.W;
@@ -3250,7 +3756,12 @@ test('a food shortage offers nearby supplies, berries and a ration decision with
   const page = await mobile(t, { state, meta });
   await tap(page, 'Время и цель экспедиции');
   await tap(page, /^Найти еду сейчас/);
+  const pickup=page.getByRole('button',{name:/^Перенести пищу первой/});
+  assert.match(await pickup.innerText(),/после доставки не хватит 2 порций/);
   await tap(page, /^Перенести пищу первой/);
+  assert.equal(await pickup.count(),0);
+  assert.match(await page.locator('.food-delivery').innerText(),/Еда в очереди на переноску/);
+  assert.match(await page.locator('.meal-forecast').innerText(),/Запас 2 · нужно 9 · дефицит 7/);
   await tap(page, /^Собрать ближайшие ягоды/);
   await tap(page, /^Беречь пищу/);
   const picked = (await snapshot(page)).state;
@@ -3259,6 +3770,72 @@ test('a food shortage offers nearby supplies, berries and a ration decision with
   assert.equal(picked.rations, 'light');
   assert.equal(picked.tick, state.tick);
   assert.equal(picked.pause, true);
+});
+
+test('food deliveries on a narrow phone show the carrier and keep cargo out of stock in transit',async t=>{
+  const engine=await webkit.launch();
+  t.after(()=>engine.close());
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers'});
+  const worker=state.colonists[0],camp=C.campPosition(state);
+  state.stock.food=2;
+  state.pause=true;
+  worker.carry={key:'roots',amount:6};
+  worker.pos=worker.from=camp+3;
+  worker.task={job:'deliver',pos:camp,amount:6,path:[camp+2,camp+1,camp]};
+  const page=await mobile(t,{state,meta},false,engine);
+  await page.setViewportSize({width:320,height:568});
+  await page.locator('#food-supplies').tap();
+  await tap(page,/^Питание на сутки/);
+  const status=page.locator('.food-delivery');
+  assert.match(await status.innerText(),/несёт еду[\s\S]*осталось 3 клетки/);
+  assert.ok((await status.innerText()).includes(worker.name));
+  assert.match(await page.locator('.meal-forecast').innerText(),/Запас 2 · нужно 9/);
+  assert.ok(await status.evaluate(n=>n.scrollWidth<=n.clientWidth && n.clientHeight>=44));
+  assert.ok(await status.evaluate(n=>{
+    const area=n.closest('#sheet').getBoundingClientRect(), box=n.getBoundingClientRect();
+    return box.top>=area.top && box.bottom<=area.bottom;
+  }));
+  if(process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber-haul.png'),scale:'css'
+  });
+  await status.tap();
+  await page.locator('#sheet[data-panel="person"]').waitFor();
+  assert.equal((await snapshot(page)).state.tick,state.tick);
+});
+
+test('food delivery on a phone explains the tradeoff of an emergency harvest',async t=>{
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers'});
+  const pos=C.campPosition(state)+1,worker=state.colonists[0];
+  state.stock.food=0;
+  state.cropClock=660;
+  state.tiles[pos]={type:'field',fieldCrop:'roots',plantedCrop:'roots',fieldZoneId:1,cropStart:0,cropNeed:1000};
+  worker.task={job:'farm',pos,path:[pos],work:0,emergencyGather:true};
+  const page=await mobile(t,{state,meta});
+  await page.locator('#food-supplies').tap();
+  await tap(page,/^Питание на сутки/);
+  const emergency=page.locator('.food-delivery');
+  assert.match(await emergency.innerText(),/срочный сбор[\s\S]*половину урожая/);
+  await emergency.tap();
+  await page.locator('#sheet[data-panel="person"]').waitFor();
+  assert.equal((await snapshot(page)).state.stock.food,0);
+});
+
+test('food delivery on a phone opens storage settings when filters block the haul',async t=>{
+  const meta=C.emptyMeta(),state=C.create(711,meta,{scenario:'pioneers'});
+  const camp=C.campPosition(state),store=camp+2;
+  state.stock.food=0;
+  state.tiles[store]={type:'grass',variant:0};
+  state.tiles[camp+1]={type:'grass',variant:0};
+  assert.ok(C.setOrder(state,store,'stockpile'));
+  assert.ok(C.setStockpileRules(state,store,'materials',false));
+  state.piles=[{pos:camp+1,key:'berries',amount:5}];
+  const page=await mobile(t,{state,meta});
+  await page.locator('#food-supplies').tap();
+  await tap(page,/^Питание на сутки/);
+  assert.equal(await page.getByRole('button',{name:/^Перенести пищу первой/}).count(),0);
+  await tap(page,/^Нет места для еды/);
+  await page.locator('#sheet[data-panel="stockpiles"]').waitFor();
+  assert.equal((await snapshot(page)).state.pause,true);
 });
 
 test('a phone player accepts the ferry agreement and tracks a delivery after reload', async t => {
@@ -3280,7 +3857,7 @@ test('a phone player accepts the ferry agreement and tracks a delivery after rel
   await page.getByRole('heading', { name: 'Переправа Марфы' }).waitFor();
   assert.match(await page.locator('#sheet-body').innerText(), /8 порций сушёного мяса/);
   await tap(page, 'Запустить время');
-  await page.clock.runFor(C.tickDuration(accepted) * C.DAY / accepted.speed + 100);
+  await advancePlayClock(page,C.tickDuration(accepted) * C.DAY / accepted.speed + 100,accepted);
   await page.getByText(/^Следующий обмен через/).waitFor();
   assert.equal((await snapshot(page)).state.ferry.shipment, undefined);
   assert.equal(await page.getByRole('button', { name: /^Заказать лекарства/ }).isEnabled(), false);
@@ -3387,6 +3964,32 @@ test('new expedition keeps the chosen colony count and reveals actual neighborin
   assert.equal(await page.getByRole('button', { name: /^Отправить в набег/ }).count(), 2);
 });
 
+test('phone research points to the missing smelter and the ore offer starts a real shipment', async t => {
+  const meta = C.emptyMeta(), state = C.create(711,meta), camp = C.campPosition(state);
+  const group = C.prepareFactions(state).groups[0];
+  state.research = {completed:['stonecraft','preservation','irrigation'],progress:{}};
+  state.stock.wood = 30;
+  state.stock.copper = 0;
+  group.met = true;
+  group.stock.copperOre = 6;
+  group.pos = camp+5;
+  for (let x=0;x<=9;x++) state.tiles[camp+x]={type:'grass',variant:0};
+  for (const [i,p] of group.members.entries()) p.pos=p.from=group.pos+i;
+  const page = await mobile(t,{state,meta});
+  await tap(page,/^Лагерь$/);
+  await tap(page,/^Исследования$/);
+  await tap(page,/^Построить · Плавильня.*2 медной руды/);
+  assert.equal(await page.locator('#sheet').evaluate(d=>d.matches(':modal')),false);
+  await page.reload();
+  await tap(page,'Меню');
+  await tap(page,/^Поселения и пленники/);
+  await tap(page,/^Заказать 4 медной руды/);
+  await page.getByText(/^Груз в пути к лагерю ·/).waitFor();
+  const after = (await snapshot(page)).state;
+  assert.equal(after.stock.wood,22);
+  assert.equal(after.valley.groups[0].visit.cargo,'copperOre');
+});
+
 test('faction offers show the named courier and wait for an actual delivery', async t => {
   const meta = C.emptyMeta(), state = C.create(711, meta), camp = C.campPosition(state);
   const valley = C.prepareFactions(state), group = valley.groups[0];
@@ -3440,6 +4043,36 @@ test('past expedition can be read and replayed with its map code', async t => {
   assert.equal(saved.seed, state.seed);
   assert.equal(saved.mode, 'gentle');
   assert.deepEqual(saved.tiles, state.tiles);
+});
+
+test('wind and rain follow the same sky after reopening the sound settings during a thaw', async t => {
+  const page = await mobile(t);
+  const levels = await page.evaluate(() => {
+    const sound = ColonySound.create(true);
+    const state = {weather:'clear', weatherShift:{tick:672,from:'cold',to:'clear'}};
+    const levels = [];
+    const record = AudioParam.prototype.setTargetAtTime;
+    AudioParam.prototype.setTargetAtTime = function(value,...args) {
+      levels.push(value);
+      return record.call(this,value,...args);
+    };
+    try {
+      for (const age of [0,4,8]) {
+        state.tick = state.weatherShift.tick+age;
+        sound.update(state.weather,'day',false,Colony.seasonTransition(state));
+        sound.wake();
+      }
+    } finally {
+      AudioParam.prototype.setTargetAtTime = record;
+      sound.suspend();
+    }
+    return levels;
+  });
+  assert.equal(levels.length,6);
+  for (const i of [0,1]) {
+    assert.ok(levels[i]>levels[i+4]);
+    assert.ok(Math.abs(levels[i+2]-(levels[i]+levels[i+4])/2)<.00001);
+  }
 });
 
 test('sound is opt-in and its preference survives reloading the app', async t => {
@@ -3659,7 +4292,9 @@ test('a walking settler and the following camera retain subpixel positions at 1�
         render(...args);
       };
       ctx.ellipse = (x, y, rx, ry, ...rest) => {
-        if (rx === 8 && ry === 4 && ctx.strokeStyle === '#a9dccc' && step.tick >= 2 && step.tick <= 4) {
+        // The story atlas draws a broad outline and a one-unit selection
+        // ring. Sample the ring once per frame, independently of its color.
+        if (rx === 8 && ry === 4 && ctx.lineWidth === 1 && step.tick >= 2 && step.tick <= 4) {
           const transform = ctx.getTransform(), density = canvas.width / canvas.clientWidth;
           window.motionSamples.push({ ...step, x, screen: (transform.e + x * transform.a) / density });
         }
@@ -3771,7 +4406,7 @@ test('an old thaw save opens on day 15 and can continue past it', async t => {
   await page.clock.install({ time: clockStart });
   await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
   await tap(page, 'Запустить время');
-  await page.clock.runFor((C.DAY + 8) * C.tickDuration(state) / state.speed);
+  await advancePlayClock(page,(C.DAY + 8) * C.tickDuration(state) / state.speed,state);
   assert.equal(await page.locator('#day').textContent(), 'День 16');
   await page.reload();
   assert.equal(await page.locator('#day').textContent(), 'День 16');
@@ -3800,7 +4435,7 @@ test('a player can recover the lens, build the tower and choose to evacuate afte
   const eventSheet = page.locator('dialog[data-panel=event][open]');
   async function advanceUntil(check) {
     for (let step = 0; step < 26; step++) {
-      await page.clock.runFor(gameWait(1280));
+      await advancePlayClock(page,gameWait(1280),state);
       const live = (await snapshot(page)).state;
       if (live.result) { assert.ok(check(live)); return live; }
       if (await eventSheet.isVisible()) await eventSheet.locator('.action:not(:disabled)').first().tap();
@@ -4833,6 +5468,108 @@ test('work assignments persist and a mining level focuses the worker and pauses 
   assert.equal(await sheet.isVisible(), false);
   assert.equal(await marker.isVisible(), false);
   assert.ok(await page.evaluate(() => window.levelUpView.tick) > focus.tick);
+});
+
+test('combat cards explain gear, pair gains and a second target before a phone player chooses', async t => {
+  const engine=await webkit.launch();
+  t.after(()=>engine.close());
+  const state=C.create(711),person=state.colonists[0];
+  person.gear='buckler';
+  person.perks=['braceShield'];
+  person.skills.combat.level=4;
+  state.pause=true;
+  state.offers=[{id:person.id,job:'combat',level:4,cards:['riposte','sweep','rally']}];
+  const page=await mobile(t,{state,meta:C.emptyMeta()},false,engine);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#perk-queue').tap();
+  const options=page.locator('.perk-options');
+  await options.waitFor();
+  assert.doesNotMatch(await options.innerText(),/вол[кч]|укус/i);
+  assert.match(await options.innerText(),/второй враг/);
+  const reaction=options.locator('[data-perk="riposte"]');
+  assert.equal(await reaction.getAttribute('data-equipped'),'true');
+  assert.equal(await reaction.locator('.perk-gear').textContent(),'Щит');
+  assert.match(await reaction.locator('.perk-description').textContent(),/50%/);
+  assert.match(await reaction.innerText(),/30% → 50%/);
+  for (const [width,height] of [[320,568],[390,844]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>document.fonts.ready);
+    // Let the canvas repaint after the viewport and hero focus both change.
+    await page.evaluate(async()=>{
+      for (let frame=0;frame<3;frame++) await new Promise(done=>requestAnimationFrame(done));
+    });
+    const layout=await options.evaluate(node=>{
+      const footer=document.querySelector('#perk-footer').getBoundingClientRect();
+      return [...node.children].map(card=>{
+        const r=card.getBoundingClientRect();
+        return r.bottom<=footer.top+1 && r.left>=0 && r.right<=innerWidth &&
+          card.scrollWidth<=card.clientWidth+1 && card.scrollHeight<=card.clientHeight+1;
+      });
+    });
+    if(process.env.AMBER_SCREENSHOTS) await page.screenshot({
+      path:resolve(require('node:os').tmpdir(),'amber-combat-cards-'+width+'.png'),scale:'css'
+    });
+    assert.deepEqual(layout,[true,true,true],width+'px');
+  }
+  await reaction.tap();
+  await page.reload();
+  const saved=(await snapshot(page)).state;
+  assert.equal(saved.offers.length,0);
+  assert.equal(C.perkValue(saved.colonists[0],'riposte'),50);
+  assert.equal(saved.tick,state.tick);
+});
+
+test('a deferred combat card warns about missing gear and explains combat ranks', async t => {
+  const state=C.create(711),person=state.colonists[0];
+  person.perks=['combat.pace'];
+  state.offers=[{id:person.id,job:'combat',level:3,cards:['braceShield','combat.pace','combat.rhythm']}];
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#perk-queue').tap();
+  const options=page.locator('.perk-options');
+  const block=options.locator('[data-perk="braceShield"]');
+  assert.equal(await block.getAttribute('data-equipped'),'false');
+  assert.match(await block.textContent(),/Нужен щит/);
+  assert.match(await block.textContent(),/Ответный выпад.*50%/);
+  assert.match(await options.innerText(),/Скорость атак · 5% →/);
+  assert.match(await options.innerText(),/паузу после удара/);
+  await block.tap();
+  assert.ok((await snapshot(page)).state.colonists[0].perks.includes('braceShield'));
+});
+
+test('a combat card names an available partner, excluding a wounded or unequipped one', async t => {
+  const state=C.create(711),[hero,patient,ally]=state.colonists;
+  hero.gear='pike';
+  patient.gear=ally.gear='sling';
+  patient.perks=ally.perks=['breakStride'];
+  patient.casualty={deadline:42,attacker:'raider'};
+  state.pause=true;
+  state.offers=[{id:hero.id,job:'combat',level:3,cards:['pikeVolley','breakStride','measuredThrust']}];
+  const page=await mobile(t,{state,meta:C.emptyMeta()});
+  await page.setViewportSize({width:320,height:568});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const open=async()=>{
+    await page.locator('#perk-queue').tap();
+    const card=page.locator('.perk-options [data-perk="pikeVolley"]');
+    await card.waitFor();
+    return card;
+  };
+  const card=await open();
+  assert.equal(await card.getAttribute('data-linked'),'true');
+  assert.match(await card.textContent(),new RegExp(ally.name+' · «Сбить шаг»'));
+  if(process.env.AMBER_SCREENSHOTS) await page.screenshot({
+    path:resolve(require('node:os').tmpdir(),'amber-team-cards.png'),scale:'css'
+  });
+  assert.equal(await page.locator('.perk-options').evaluate(node=>
+    node.getBoundingClientRect().bottom<=document.querySelector('#perk-footer').getBoundingClientRect().top+1),true);
+  await page.getByRole('button',{name:'Выбрать позже'}).tap();
+  await page.evaluate(k=>{
+    const save=JSON.parse(localStorage.getItem(k));
+    delete save.state.colonists[2].gear;
+    localStorage.setItem(k,JSON.stringify(save));
+  },key);
+  await page.reload();
+  assert.equal(await (await open()).getAttribute('data-linked'),'false');
 });
 
 test('ability cards show distinct art, current ranks and a pairing, then support keyboard selection', async t => {

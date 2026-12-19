@@ -23,6 +23,73 @@ function room(C, s, corner, door = true) {
   return floor;
 }
 
+for (const version of [1,3]) test('a wall with a trapped berry bush cannot block new housing · map '+version,()=>{
+  const {C,s,start,meta}=camp(version);
+  const corner=start+4;
+  s.tiles[corner]={type:'grass',variant:5,order:'clearPlants',afterCut:'wall'};
+  for (const cell of [corner+1,corner-1,corner-C.W,corner+C.W]) s.tiles[cell].type='wall';
+  const world=Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(world);
+  world.stock.wood=140;
+  world.stock.food=100;
+  world.tick=8;
+  world.pause=false;
+  const order=()=>C.constructionQueue(world,true).find(site=>site.pos===corner);
+  assert.equal(order().blocked,'access');
+  assert.equal(order().clearing,true);
+  assert.ok(C.setAutoColony(world,true));
+  assert.ok(C.advance(world,meta));
+  assert.ok(C.constructionQueue(world).some(site=>site.type==='door'));
+  assert.equal(world.tiles[corner].order,'clearPlants');
+  assert.equal(order().urgent,false);
+});
+
+test('a dormitory on a peninsula opens towards camp when the default entrance faces water',()=>{
+  const {C,s,start,meta}=camp();
+  const at=(x,y)=>start+x+C.W*y;
+  for(let y=-10;y<=10;y++) for(let x=-10;x<=10;x++) s.tiles[at(x,y)]={type:'water',variant:0};
+  for(let y=-3;y<=3;y++) for(let x=-3;x<=3;x++) s.tiles[at(x,y)]={type:'grass',variant:0,stockpile:true};
+  for(let y=-3;y<=1;y++) for(let x=-3;x<=-1;x++) s.tiles[at(x,y)]={type:'field',variant:0,fieldCrop:'roots'};
+  s.tiles[at(0,-2)]={type:'kitchen',variant:0};
+  // The only free 4 by 5 plot is on the east bank.
+  for(let y=0;y<5;y++) for(let x=4;x<8;x++) s.tiles[at(x,y)]={type:'grass',variant:0};
+  s.stock.food=100;
+  s.stock.wood=140;
+  s.tick=8;
+  s.animals=[];
+  for (const [i,c] of s.colonists.entries()) c.pos=c.from=start+i;
+  assert.ok(C.setAutoColony(s,true));
+  assert.ok(C.advance(s,meta));
+  const sites=C.constructionQueue(s);
+  assert.deepEqual(sites.filter(site=>site.type==='door').map(site=>site.pos),[at(4,2)]);
+  assert.equal(sites.filter(site=>site.type==='wall').length,13);
+});
+
+test('frontier job access follows a sealed room opening and closing without losing nearby routes',()=>{
+  const {C,s,start}=camp(3);
+  const corner=start+3;
+  const [inside]=room(C,s,corner,false);
+  const entrance=corner+C.W;
+  const outside=start-4;
+  s.tiles[inside].order='floor';
+  s.tiles[outside].order='floor';
+  // Rebuild the navigation indices just as loading a player's save does.
+  const world=Sim.unpackState(JSON.parse(JSON.stringify(Sim.packState(s))));
+  C.expandSave(world);
+  const access=()=>{
+    const orders=C.constructionQueue(world,true);
+    assert.notEqual(orders.find(site=>site.pos===outside).blocked,'access');
+    return orders.find(site=>site.pos===inside).blocked;
+  };
+  assert.equal(access(),'access');
+  for (const type of ['door','wall','door']) {
+    world.tiles[entrance].type=type;
+    // The public route query refreshes edited terrain on frontier maps.
+    C.findPath(world,start,start+30*C.W);
+    assert.equal(access()==='access',type==='wall');
+  }
+});
+
 for (const map of [1,3]) test('an unreachable corner cannot hold an entire roofed dormitory hostage after reload · map ' + map, () => {
   const { C, s, start, meta } = camp(map);
   const corner = start + 3;

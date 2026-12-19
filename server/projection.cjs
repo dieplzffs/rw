@@ -2,7 +2,7 @@
 const C = require('../Colony/Web/sim.js').forMap(3);
 const { localId, methods } = require('./commands.cjs');
 
-const shared = ['version', 'mapVersion', 'tick', 'weather', 'cropClock', 'speed', 'pause', 'mode',
+const shared = ['version', 'mapVersion', 'tick', 'weather', 'weatherShift', 'cropClock', 'speed', 'pause', 'mode',
   'scenario', 'kit', 'visionEnabled', 'unlocked', 'colonyCount', 'eraProgression'];
 const hidden = new Set(['id', 'colonyId', 'members', 'colonists', 'pos', 'tiles', 'valley', 'animals', 'rng', 'perkRng',
   'reputation', 'stance', 'treaties', 'links', 'contacts', 'met', 'lastNews', 'colonySlots',
@@ -16,7 +16,8 @@ function visitor(person, pos, visible) {
   return {
     id, name, appearance, pos, from: visible[person.from] ? person.from : pos, hp, job, color,
     facing, lastMovedAt, gear, apparel, motion, trait, bio, mood, energy, hunger, sick, ailment,
-    skills, perks, casualty, bondage:person.bondage ? true : undefined,
+    skills, perks, casualty: casualty && { deadline:casualty.deadline, stabilizedAt:casualty.stabilizedAt,
+      urgent:casualty.urgent, attacker:casualty.attacker }, bondage:person.bondage ? true : undefined,
     task: task && { job: task.job, kind: task.kind, project: task.project, carrying: !!task.carrying,
       returning: task.returning, path: task.path?.length ? [pos] : [] }
   };
@@ -38,6 +39,8 @@ function neighbours(world, seat, visible) {
     if (!met && !members.length) continue;
     const { stance, reputation, nextContact } = C.relation(seat, other);
     const { offer, reason } = C.factionTrade(seat, other);
+    const ore = other.autoColony && C.researchStatus(seat,'stonecraft').completed ?
+      Object.fromEntries(Object.keys(C.oreTrades).map(key => [key,C.factionTrade(seat,other,key).reason])) : undefined;
     const visit = other.visit && members.some(m => m.id === other.visit.envoy) ? {
       envoy: other.visit.envoy, buyer: localId(seat, other.visit.buyer),
       delivered: other.visit.delivered, blocked: other.visit.blocked
@@ -49,7 +52,7 @@ function neighbours(world, seat, visible) {
       pos: met ? C.campPosition(other) : -1, met, members, links: {}, stance, reputation, nextContact,
       human: !other.autoColony, population: C.living(other).length,
       lastNews: other.lastNews ?? 'Основали лагерь.', visit, mission,
-      networkTrade: { offer, reason, visit, envoy: visit && members.find(m => m.id === visit.envoy) }
+      networkTrade: { offer, reason, ore, visit, envoy: visit && members.find(m => m.id === visit.envoy) }
     });
   }
   const wanderers = (world.valley.wanderers ?? []).filter(w => visible[w.person.pos])
@@ -122,6 +125,18 @@ function project(world, seat, memory, previous) {
   fields.camp = C.campPosition(seat);
   fields.networkActivity = C.workActivity(seat);
   if (seat.grid || seat.research?.completed?.includes('grid')) fields.networkPower = C.gridStatus(seat);
+  if (seat.grid?.line) {
+    // Unknown ground on a client can cut a valid route in two. Report the
+    // owner's actual order, without sending the path search or hidden cells.
+    const {line,interval,reach,reason,nearby,station,output,outlet,supplyRun} = C.industryStatus(seat);
+    const known = pos => visible[pos] || memory.has(pos) ? pos : undefined;
+    const summary = {line,interval,reach,reason,nearby,station:known(station),output:known(output),outlet:known(outlet)};
+    if (supplyRun) {
+      const {worker,status,key,amount,steps,source,spot}=supplyRun;
+      summary.supplyRun={worker,status,key,amount,steps,source:known(source),spot:visible[spot]?spot:undefined};
+    }
+    fields.networkIndustry=summary;
+  }
   fields.valley = neighbours(world, seat, visible);
   fields.animals = world.animals.filter(a => visible[a.pos] && C.onMapAnimal(a)).map(a => localAnimal(seat, a));
   fields.fires = (world.fires ?? []).filter(f => visible[f.pos]);

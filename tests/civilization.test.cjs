@@ -162,6 +162,20 @@ test('a winter planner switches the next sowing, protects a ripe crop and restor
   assert.ok(c.leisurePlan || c.task?.job === 'leisure');
 });
 
+test('a distant fertile strip cannot pull the first growing zone away from the camp', () => {
+  const {s,step} = householdCamp();
+  for (let pos=0;pos<s.tiles.length;pos++) {
+    const x = pos%C.W - C.home%C.W;
+    if (s.tiles[pos].type !== 'hut') s.tiles[pos] = {type:'grass',variant:0,biome:x>=12?'meadow':'upland'};
+  }
+  s.tick = 0;
+  assert.ok(C.setAutoColony(s,true));
+  step();
+  const fields = s.tiles.flatMap((t,i) => t.colony === undefined && (t.type === 'field' || t.order === 'field') ? [i] : []);
+  assert.ok(fields.length >= 5);
+  assert.ok(fields.every(pos => C.findPath(s,C.home,pos)?.length <= 7));
+});
+
 test('a small camp with two days of food keeps its farmer home before a long winter scouting trip', () => {
   const s = C.create(42,undefined,{scenario:'pioneers',mapVersion:3,colonyCount:3,eraProgression:true});
   s.visionEnabled = true;
@@ -229,6 +243,339 @@ test('a foster child needs meals and grows into an independent second generation
   assert.equal(adult.skills.farm.xp, 14);
   assert.equal(saved.children.length, 0);
   assert.equal(C.bond(saved, adult, c), 4);
+});
+
+test('a planner opens the stone layer in front of a vein even with an unreachable older order', () => {
+  const {s,step} = householdCamp();
+  s.tick = 0;
+  s.stock.wood = 50;
+  s.stock.stone = 16;
+  s.research = {completed:['preservation','stonecraft','irrigation','trailcraft'],progress:{}};
+  for (const tile of s.tiles) if (tile.type !== 'hut') {
+    tile.type='grass';
+    delete tile.order;
+  }
+  const bad = C.home-6, seam = C.home+5;
+  for (const pos of [bad,seam]) {
+    s.tiles[pos].type='copperVein';
+    for (const offset of [-1,1,C.W,-C.W]) s.tiles[pos+offset].type='wall';
+  }
+  s.tiles[bad].order='mineCopper';
+  s.tiles[seam-1].type='rock';
+  assert.ok(C.setAutoColony(s,true));
+  step();
+  assert.equal(s.tiles[seam-1].order,'mineRock');
+  assert.equal(s.tiles[seam].order,'mineCopper');
+  assert.equal(s.tiles[bad].order,'mineCopper');
+});
+
+test('a research shortage follows the loose cargo, its actual workshop, and the funded project', () => {
+  const {s} = camp();
+  s.research = {completed:['preservation','stonecraft','irrigation'],progress:{}};
+  const step = () => C.researchSupply(s,C.researchStatus(s,'bronze'));
+  const pos = C.home+3;
+  assert.equal(step().tool,'smelter');
+  s.tiles[pos].type = 'smelter';
+  assert.equal(step().tool,'mineArea');
+  s.piles.push({pos:C.home+1,key:'copperOre',amount:2});
+  assert.equal(step().pos,C.home+1);
+  s.stock.copperOre = s.piles.pop().amount;
+  assert.equal(step().pos,pos);
+  s.stock.copper = 2;
+  assert.equal(step(),null);
+  assert.ok(C.setResearch(s,'bronze'));
+  assert.equal(step(),null);
+});
+
+test('ore barter respects the seller reserve and arrives as one physical load across a reload', () => {
+  const {s} = camp(), group = C.prepareFactions(s).groups[0];
+  s.valley.groups = [group];
+  group.met = true;
+  group.pos = C.home+4;
+  for (const [i,p] of group.colonists.entries()) p.pos = p.from = group.pos+i;
+  s.stock.wood = 20;
+  group.stock.copperOre = 6;
+  assert.equal(C.factionAction(s,group.id,'copperOre'),false);
+  s.research = {completed:['preservation','stonecraft'],progress:{}};
+  group.stock.copperOre = 5;
+  assert.equal(C.factionAction(s,group.id,'copperOre'),false);
+  assert.equal(s.stock.wood,20);
+  group.stock.copperOre = 6;
+  group.stacks = [{pos:group.pos,key:'copperOre',amount:6}];
+  assert.ok(C.factionAction(s,group.id,'copperOre'));
+  assert.equal(group.stock.copperOre,2);
+  assert.equal(group.stacks[0].amount,2);
+  assert.equal(s.stock.wood,12);
+  assert.equal(C.factionAction(s,group.id,'copperOre'),false);
+  const copy = reload(s), seller = copy.valley.groups[0];
+  copy.pause = false;
+  for (const c of copy.colonists) c.drafted = true;
+  for (let i=0;i<20 && !seller.visit?.delivered;i++) assert.ok(C.advance(copy,C.emptyMeta()));
+  assert.ok(seller.visit?.delivered);
+  assert.equal(copy.stock.copperOre,0);
+  assert.deepEqual(copy.piles.filter(p=>p.key==='copperOre').map(p=>p.amount),[4]);
+  assert.ok(copy.log.some(entry=>entry.text.includes('4 медной руды')));
+});
+
+test('a failed ore delivery refunds both settlements exactly once', () => {
+  const {s,step} = camp(), group = C.prepareFactions(s).groups[0];
+  s.valley.groups = [group];
+  s.research = {completed:['stonecraft'],progress:{}};
+  s.stock.wood = 20;
+  group.met = true;
+  group.stock.ironOre = 7;
+  assert.ok(C.factionAction(s,group.id,'ironOre'));
+  group.visit.due = s.tick+1;
+  step(); step();
+  assert.equal(s.stock.wood,20);
+  assert.equal(group.stock.ironOre,7);
+  assert.equal(group.visit,undefined);
+  assert.equal(s.piles.some(p=>p.key==='ironOre'),false);
+});
+
+const {joinedWorkshops}=require('./workshop-fixture.cjs');
+
+test('a joined frontier with a working line continues identically after a save mid-delivery',()=>{
+  const {s:world,meta}=joinedWorkshops(3);
+  const {checkContinuation}=require('./continuation.cjs');
+  const result=checkContinuation({world,meta},52,130,8);
+  assert.equal(result.end,189);
+  assert.ok(world.grid.batches>=1);
+});
+
+test('a worker cut off from the workshop is identified until another hauler is assigned',()=>{
+  const {C,s,home}=joinedWorkshops();
+  const trap=home+8;
+  for(const offset of [1,-1,C.W,-C.W]) s.tiles[trap+offset].type='wall';
+  for(const worker of s.colonists.slice(1)) C.setWorkPriority(s,worker.id,'haul',0);
+  s.colonists[0].pos=s.colonists[0].from=trap;
+  const restored=reload(s);
+  assert.deepEqual(C.industryStatus(restored).supplyRun,{status:'isolated',worker:s.colonists[0].id});
+  C.setWorkPriority(restored,restored.colonists[1].id,'haul',1);
+  assert.equal(C.industryStatus(restored).supplyRun.status,'ready');
+});
+
+for (const virtual of [false,true]) test('united districts haul '+(virtual?'unplaced reserves':'real ore')+' to the workshop across a save',()=>{
+  const {C,s,meta,home,station,dest}=joinedWorkshops(1,{virtual});
+  assert.equal(C.ownerOf(s,station),-1);
+  assert.equal(C.industryStatus(s).supplyRun.dest,dest);
+  assert.ok(C.advance(s,meta));
+  const carriers=s.colonists.filter(c=>c.task?.freight);
+  assert.equal(carriers.length,1);
+  const courier=carriers[0];
+  assert.equal(courier.carry.amount,2);
+  assert.equal(C.industryStatus(s).supplyRun.worker,courier.id);
+  assert.deepEqual([s.grid.batches,s.grid.charge,s.stock.ironOre],[0,4,4]);
+  assert.match(C.decisionReason(s,courier),/Подвоз сырья/);
+  const saved=reload(s);
+  saved.pause=false;
+  let received=false;
+  for(let i=0;i<80 && !saved.grid.batches;i++) {
+    assert.ok(C.advance(saved,meta));
+    const delivery=saved.stacks.find(item=>item.pos===dest);
+    if (delivery) {
+      received=true;
+      assert.deepEqual([delivery.key,delivery.amount],['ironOre',2]);
+    }
+    const cargo=saved.colonists.reduce((n,c)=>n+(c.carry?.key==='ironOre'?c.carry.amount:0),0);
+    assert.equal(saved.stock.ironOre+cargo+saved.grid.batches*2,6);
+    assert.equal(saved.colonists.filter(c=>c.task?.freight).length<=1,true);
+  }
+  assert.ok(received);
+  assert.equal(saved.grid.batches,1);
+  assert.equal(saved.grid.charge,2);
+  assert.equal(saved.stock.ironOre,4);
+  if(!virtual) assert.equal(saved.stacks.find(item=>item.pos===home).amount,4);
+  assert.equal(saved.piles.find(item=>item.pos===C.productionCell(saved,station)).amount,2);
+});
+
+test('workshop reach counts twelve walkable steps, including detours around fire or walls',()=>{
+  const {C,s,station}=joinedWorkshops();
+  const outlet=C.productionCell(s,station), pos=outlet+12;
+  s.tiles[pos].stockpile=true;
+  s.stacks[0].pos=pos;
+  assert.equal(C.industryStatus(s).nearby,2);
+  s.fires=[{pos:outlet+4}];
+  assert.equal(C.industryStatus(s).nearby,0);
+  assert.equal(C.industryStatus(s).supplyRun.status,'ready');
+  s.fires=[];
+  s.tiles[outlet+4].type='wall';
+  const restored=reload(s);
+  assert.equal(C.industryStatus(restored).nearby,0);
+  assert.equal(C.industryStatus(restored).supplyRun.source,pos);
+});
+
+test('a stocked workshop wins over a closer empty one and consumes only its own unreserved lots',()=>{
+  const {C,s,home,station,dest,meta}=joinedWorkshops();
+  s.tiles[home+3].type='smelter';
+  s.stock.ironOre=9;
+  s.stacks.push({pos:dest,key:'ironOre',amount:3});
+  const worker=s.colonists[0];
+  worker.task={job:'haul',pos:dest,key:'ironOre',path:[home+1],
+    input:{key:'ironOre',amount:1,stored:true,source:dest}};
+  // Both workshops could run, so block the original supply with a real reservation.
+  s.colonists[1].task={job:'haul',pos:home,key:'ironOre',path:[home],
+    input:{key:'ironOre',amount:6,stored:true,source:home}};
+  const plan=C.industryStatus(s);
+  assert.equal(plan.station,station);
+  assert.equal(plan.nearby,2);
+  assert.equal(plan.supplyRun,undefined);
+  assert.ok(C.advance(s,meta));
+  assert.equal(s.grid.batches,1);
+  assert.equal(s.stacks.find(item=>item.pos===dest).amount,1);
+  assert.equal(s.stacks.find(item=>item.pos===home).amount,6);
+});
+
+test('no local shelf, disabled hauling and a sealed source each explain a different production stop',()=>{
+  const {C,s,meta,home}=joinedWorkshops(1,{warehouse:false});
+  const before=JSON.stringify(s);
+  const offer=C.industryStatus(s).supplyRun;
+  assert.equal(offer.status,'warehouse');
+  assert.equal(JSON.stringify(s),before);
+  assert.ok(C.setOrder(s,offer.spot,'stockpile'));
+  for(const c of s.colonists) C.setWorkPriority(s,c.id,'haul',0);
+  assert.equal(C.industryStatus(s).supplyRun.status,'disabled');
+  assert.ok(C.advance(s,meta));
+  assert.deepEqual([s.grid.batches,s.grid.charge,s.stock.ironOre],[0,4,6]);
+  for(const offset of [1,-1,C.W,-C.W]) s.tiles[home+offset].type='wall';
+  const restored=reload(s);
+  // A sealed camp also disconnects the whole workshop.
+  assert.match(C.industryStatus(restored).reason,/проход/);
+  restored.camp=home+3;
+  assert.equal(C.industryStatus(restored).supplyRun.status,'blocked');
+});
+
+test('a winter interruption preserves the freight destination across a save without requesting a second load',()=>{
+  const {C,s,meta,dest}=joinedWorkshops();
+  assert.ok(C.advance(s,meta));
+  const carrier=s.colonists.find(c=>c.task?.freight);
+  carrier.task={job:'shelter',pos:carrier.pos,path:[]};
+  const restored=reload(s);
+  restored.pause=false;
+  const resting=C.industryStatus(restored).supplyRun;
+  assert.equal(resting.status,'paused');
+  assert.equal(resting.worker,carrier.id);
+  const worker=restored.colonists.find(c=>c.id===carrier.id);
+  worker.task=null;
+  // Give every other hauler a chance to claim another pickup first.
+  restored.colonists.push(restored.colonists.shift());
+  assert.ok(C.advance(restored,meta));
+  assert.equal(worker.task?.pos,dest);
+  assert.equal(worker.task?.job,'deliver');
+  assert.equal(restored.colonists.filter(c=>c.task?.freight).length,1);
+  assert.equal(restored.stock.ironOre,4);
+});
+
+test('a resumed workshop delivery falls back to regular storage when its shelf was removed',()=>{
+  const {C,s,meta,home,dest}=joinedWorkshops();
+  assert.ok(C.advance(s,meta));
+  const worker=s.colonists.find(c=>c.task?.freight);
+  worker.task=null;
+  assert.ok(C.setOrder(s,dest,'removeStockpile'));
+  for(let i=0;i<8 && worker.carry;i++) assert.ok(C.advance(s,meta));
+  assert.equal(worker.carry,undefined);
+  assert.equal(s.stacks.find(item=>item.pos===home).amount,6);
+  assert.equal(s.stock.ironOre,6);
+  assert.equal(C.industryStatus(s).supplyRun.status,'warehouse');
+});
+
+test('stopping an automatic line releases a pending pickup but does not destroy cargo in hand',()=>{
+  for (const loaded of [false,true]) {
+    const {C,s,meta,home,dest}=joinedWorkshops();
+    if (!loaded) for(const [i,c] of s.colonists.entries()) c.pos=c.from=home+7+i;
+    assert.ok(C.advance(s,meta));
+    const carrier=s.colonists.find(c=>c.task?.freight);
+    assert.equal(carrier.task.job,loaded?'deliver':'haul');
+    assert.ok(C.colonyCommand(s,-1,{kind:'industry',line:null}));
+    if (!loaded) assert.equal(carrier.task,null);
+    else {
+      assert.equal(carrier.carry.amount,2);
+      for(let i=0;i<60 && carrier.carry;i++) assert.ok(C.advance(s,meta));
+      assert.equal(s.stacks.find(item=>item.pos===dest).amount,2);
+    }
+    assert.deepEqual([s.stock.ironOre,s.grid.batches,s.grid.charge],[6,0,4]);
+  }
+});
+
+test('workshop freight rechecks the stockpile before lifting cargo and respects an existing reservation',()=>{
+  const {C,s,meta,home,dest}=joinedWorkshops();
+  for(const [i,c] of s.colonists.entries()) c.pos=c.from=home+6+i;
+  s.stock.ironOre=s.stacks[0].amount=2;
+  assert.ok(C.advance(s,meta));
+  const carrier=s.colonists.find(c=>c.task?.freight);
+  assert.equal(carrier.task.input.amount,2);
+  assert.equal(C.industryStatus(s).supplyRun.status,'haul');
+  assert.ok(C.setOrder(s,dest,'removeStockpile'));
+  for(let i=0;i<10;i++) assert.ok(C.advance(s,meta));
+  assert.equal(carrier.carry,undefined);
+  assert.equal(s.stock.ironOre,2);
+  assert.equal(C.industryStatus(s).supplyRun.status,'warehouse');
+});
+
+test('a nearby hauler relieves an empty automatic trip to the outlet but leaves a direct order alone',()=>{
+  for (const manual of [false,true]) {
+    const {C,s,meta,station}=joinedWorkshops();
+    const outlet=C.productionCell(s,station),[distant,local]=s.colonists;
+    s.piles.push({key:'iron',amount:2,pos:outlet});
+    distant.task={job:'haul',key:'iron',pos:outlet,path:C.findPath(s,distant.pos,outlet),manual};
+    local.pos=local.from=outlet-2;
+    assert.ok(C.advance(s,meta));
+    const claim=s.colonists.filter(c=>c.task?.job==='haul' && c.task.pos===outlet);
+    assert.deepEqual(claim.map(c=>c.id),[manual?distant.id:local.id]);
+  }
+});
+
+test('a split batch requests only the missing unit and keeps reserved ore out of manual work',()=>{
+  const {C,s,meta,home,dest}=joinedWorkshops();
+  s.stacks[0].amount=1;
+  s.stacks.push({pos:dest,key:'ironOre',amount:1});
+  s.stock.ironOre=2;
+  for(const [i,c] of s.colonists.entries()) c.pos=c.from=home+6+i;
+  const plan=C.industryStatus(s);
+  assert.equal(plan.nearby,1);
+  assert.equal(plan.supplyRun.amount,1);
+  assert.ok(C.advance(s,meta));
+  assert.equal(C.smeltable(s,'iron'),false);
+  assert.equal(s.stock.ironOre,2);
+  assert.ok(C.colonyCommand(s,-1,{kind:'industry',line:null}));
+  assert.equal(C.smeltable(s,'iron'),true);
+});
+
+test('an automatic kitchen transports the original food type, keeps its age and avoids an incompatible warehouse',()=>{
+  const {C,s,meta,home,station,dest}=joinedWorkshops();
+  s.tiles[station].type='kitchen';
+  s.research.completed.push('computing');
+  s.grid.line='meal';
+  s.stacks=[{pos:home,key:'roots',amount:4,wear:11}];
+  s.stock.food=4;
+  s.tiles[dest].stockpileFilter=['wood'];
+  assert.equal(C.industryStatus(s).supplyRun.status,'warehouse');
+  delete s.tiles[dest].stockpileFilter;
+  assert.ok(C.advance(s,meta));
+  const runner=s.colonists.find(c=>c.task?.freight);
+  assert.equal(runner.carry.key,'roots');
+  assert.ok(runner.carry.wear>=11);
+  assert.equal(runner.carry.amount,2);
+  assert.equal(s.stock.food,2);
+  assert.equal(s.grid.charge,4);
+});
+
+test('automated batches pick the nearest accessible workshop and skip a sealed outlet',()=>{
+  const {s}=camp();
+  const far=C.home-5*C.W, near=C.home+2;
+  s.tiles[far].type=s.tiles[near].type='smelter';
+  s.research={completed:['grid'],progress:{}};
+  s.stock.ironOre=6;
+  s.stock.wood=8;
+  assert.ok(C.colonyCommand(s,-1,{kind:'industry',line:'iron'}));
+  assert.equal(C.industryStatus(s).output,C.productionCell(s,near));
+  const outlet=C.productionCell(s,near);
+  // A worker can walk slowly across a smelter. Enclose both cells.
+  for (const cell of [near,outlet]) for (const k of [1,-1,C.W,-C.W])
+    if (![near,outlet].includes(cell+k)) s.tiles[cell+k].type='wall';
+  const copy=reload(s);
+  assert.equal(C.findPath(copy,C.home,outlet),null);
+  assert.equal(C.industryStatus(copy).output,C.productionCell(copy,far));
 });
 
 test('a powered workshop debits real stacks, waits for hauling and can be stopped', () => {

@@ -7,6 +7,8 @@
   const nativeSave = window.webkit?.messageHandlers?.colonySave;
   let net;
   let browserSave = null, saveConflict = false;
+  let saveRequest = 0;
+  let timing = null;
   let stored;
   try { browserSave = localStorage.getItem(key); } catch (_) { /* Storage can be unavailable in file previews. */ }
   try { stored = JSON.parse(window.colonyNativeSave || browserSave); } catch (_) { stored = null; }
@@ -67,6 +69,7 @@
   let overviewCamera = null;
   let selected = null, selectedAnimal = null, target = null, placing = null, buildingAt = null, panel = null, last = null, perimeter = false;
   let inspectedId = null;
+  let familyFocus = null;
   let mapSelection = null, selectedCargo = null, selectedBody = null;
   let objectSelection = null, lastMapTap = null, previousMapTap = null, surfaceFocus = null;
   let showRoofs = false, showStockpiles = false;
@@ -108,13 +111,16 @@
     springGather: 'Собирает травы у родника', millSalvage: 'Осматривает мельницу' };
   const taskLabel = task => task?.inviting ? 'Ждёт собеседника' : task?.job === 'leisure' ? (task.returning ? 'Возвращается с разведки' :
     (task.partner !== undefined && task.path.length ? 'Идёт на встречу' : C.pastimes[task.kind]) +
-    (task.withName ? ' · ' + task.withName : '')) : task?.job === 'rescue' ? (task.carrying ? 'Несёт раненого' : 'Идёт за раненым') :
+    (task.withName ? ' · ' + task.withName : '')) : task?.job === 'rescue' ? (task.carrying ? 'Несёт раненого' :
+      task.standby ? (task.path.length ? 'Идёт к месту ожидания' : 'Ждёт безопасного прохода') : 'Идёт за раненым') :
     task?.job === 'eat' ? (task.source !== undefined ? 'Идёт за едой' : task.ground ? 'Ест на месте' : task.eating ? 'Ест за столом' : 'Несёт еду к столу') :
     task?.job === 'butcher' ? (task.source !== undefined ? 'Идёт за тушей' : task.path.length ? 'Несёт тушу к столу' : 'Разделывает тушу') :
     task?.job === 'feed' ? (task.input?.source !== undefined ? 'Идёт за кормом' : 'Несёт корм') :
+    task?.freight ? (task.job === 'haul' ? 'Идёт за сырьём для цеха' : 'Несёт сырьё к цеху') :
     task?.input?.source !== undefined ? (task.job === 'build' ? 'Идёт за материалами' : 'Идёт за продуктами') :
     task?.input && !task.input.virtual && task.path.length ? (task.job === 'build' ? 'Несёт материалы' : 'Несёт продукты') :
     task?.job === 'guard' ? (task.path.length ? 'Идёт на позицию' : 'Держит позицию') :
+    task?.wildlife != null ? 'Возвращается от логова' :
     task?.job === 'hide' ? (task.path.length ? 'Идёт в убежище' : 'Пережидает тревогу') :
     task?.job === 'shelter' ? (task.path.length ? 'Идёт под крышу' : state.weather === 'heat' ? 'Пережидает зной' : 'Пережидает мороз') :
     task?.job === 'convalesce' ? (task.path.length ? 'Идёт отдыхать' : 'Восстанавливается') :
@@ -157,17 +163,36 @@
     else delete settings.tempo;
     if (teaching()) checkLesson();
     const data = JSON.stringify({ meta, state: Sim.packState(state), settings, tutorial:guide });
+    const request = ++saveRequest;
+    // The timer measures attempts. A full disk must not trigger a retry every frame.
+    savedAt = state.tick;
+    const finished = ok => {
+      if (request !== saveRequest) return;
+      $('save-error').hidden = ok;
+      $('save-retry').disabled = false;
+    };
     try {
-      if (!nativeSave && localStorage.getItem(key) !== browserSave) {
+      if (nativeSave) {
+        // Older shells return undefined. Newer ones acknowledge the disk write.
+        Promise.resolve(nativeSave.postMessage(data)).then(value => finished(value !== false), () => finished(false));
+        return;
+      }
+      if (localStorage.getItem(key) !== browserSave) {
+        $('save-error').hidden = true;
         showSaveConflict();
         return;
       }
       localStorage.setItem(key, data);
       browserSave = data;
-    } catch (_) { /* Native storage remains available. */ }
-    nativeSave?.postMessage(data);
-    savedAt = state.tick;
+      finished(true);
+    } catch (_) { finished(false); }
   }
+  $('save-dismiss').addEventListener('click', () => { $('save-error').hidden = true; });
+  $('save-retry').addEventListener('click', () => {
+    if (saveConflict || net?.playing) return;
+    $('save-retry').disabled = true;
+    save();
+  });
   function showSaveConflict() {
     if (saveConflict || nativeSave) return;
     saveConflict = true;
@@ -199,12 +224,33 @@
     pace: 'Скорость работы', focus: 'Скорость при настроении от 70',
     ease: 'Снижение усталости', rhythm: 'Шанс дополнительного приёма'
   };
-  function perkText(perk, rank, choosing) {
-    if (!perk.repeatable) return perk.text; // Includes equipment and activation conditions.
+  const combatRanks = {
+    pace: 'Скорость атак', focus: 'Скорость атак при настроении от 70',
+    ease: 'Экономия сил при атаке', rhythm: 'Шанс сократить паузу после удара на 1 такт'
+  };
+  const perkGearNames = { buckler:'Щит', pike:'Пика', sling:'Праща', staff:'Посох' };
+  function perkText(perk, rank, choosing, link) {
+    if (!perk.repeatable) {
+      if (link?.ready && link.id === perk.id) {
+        return link.unit === '%' ? perk.text.replace(link.base + '%',link.enhanced + '%') :
+          perk.text.replace(link.base + ' хода',link.enhanced + ' ходов');
+      }
+      return perk.text;
+    }
     const modifier = perk.id.split('.')[1];
     const percent = n => Number((100 * C.rankValue(modifier, n)).toFixed(2)).toLocaleString('ru') + '%';
     const was = choosing && rank > 1 ? percent(rank - 1) + ' → ' : '';
-    return rankDescriptions[modifier] + ' · ' + was + percent(rank);
+    const labels = perk.job === 'combat' ? combatRanks : rankDescriptions;
+    return labels[modifier] + ' · ' + was + percent(rank);
+  }
+  function teamCombo(perk, person) {
+    if (perk.id !== 'pikeVolley' && perk.id !== 'breakStride') return null;
+    const partner = C.perks.find(p => p.id === (perk.id === 'pikeVolley' ? 'breakStride' : 'pikeVolley'));
+    const knows = c => c.perks.includes(partner.id) && partner.gear.includes(c.gear);
+    const ally = knows(person) ? person : state.colonists.includes(person) &&
+      C.campCrew(state).find(c => !c.casualty && knows(c));
+    const source = ally === person ? 'Своя связка · ' : ally ? ally.name + ' · ' : 'В паре с ';
+    return { ally, title:source + '«' + partner.name + '»' };
   }
   function perkCard(perk, rank, person, choose, shortcut) {
     const [tier, marks] = perkTiers[perk.rarity];
@@ -221,23 +267,40 @@
     const diamonds = el('span', marks, 'perk-diamonds');
     diamonds.setAttribute('aria-hidden', 'true');
     rarity.append(diamonds, el('span', perk.rarity));
+    if (perk.gear) {
+      const ready = perk.gear.includes(person.gear);
+      const gear = perk.gear.map(id => perkGearNames[id]).join(ready ? ' / ' : ' или ');
+      card.dataset.equipped = String(ready);
+      const needs = perk.gear[0] === 'pike' ? 'Нужна ' : 'Нужен ';
+      rarity.append(el('span', ready ? gear : needs + gear.toLowerCase(), 'perk-gear'));
+    }
     if (perk.repeatable || rank > 1) {
       const was = choose && rank > 1 ? (rank - 1) + ' → ' : '';
       rarity.append(el('span', 'Ранг ' + was + rank, 'perk-rank'));
     }
     const name = choose && perk.repeatable ? perk.name.split(' · ')[0] : perk.name;
     const description = el('span', undefined, 'perk-description');
-    for (const part of perkText(perk, rank, !!choose).split(/(\d+(?:,\d+)?%?|×\d+)/)) {
-      if (part) description.append(/^[×\d]/.test(part) ? el('b', part) : part);
+    const link = C.perkLink(person, perk.id);
+    for (const part of perkText(perk, rank, !!choose, link).split(/([+×]?\d+(?:,\d+)?%?)/)) {
+      if (part) description.append(/^[+×\d]/.test(part) ? el('b', part) : part);
     }
     copy.append(rarity, el('strong', name, 'perk-name'), description);
-    const link = C.perkLink(person, perk.id);
-    if (link && (link.ready || !choose)) {
-      const linked = link.ready ? link.name + ' ' + link.base + link.unit + ' → ' + link.enhanced + link.unit : link.name + ' ' + link.enhanced + link.unit;
+    if (link) {
       const bonus = el('span', undefined, 'perk-link');
-      bonus.append(el('b', link.ready ? '✦ ' : '◇ '), (link.ready ? '' : 'С картой ') + '«' + link.otherName + '» · ' + linked);
+      const pair = '«' + link.otherName + '»';
+      const gain = (link.ready ? link.base + link.unit + ' → ' : '') + link.enhanced + link.unit;
+      const what = link.id === perk.id || link.name === link.otherName ? '' : link.name + ' ';
+      bonus.append(el('b', link.ready ? '✦ ' : '◇ '), (link.ready ? '' : 'С картой ') + pair + ' · ' + what + gain);
       copy.append(bonus);
-      if (link.ready) card.dataset.linked = 'true';
+      card.dataset.linked = String(link.ready);
+    }
+    const combo = teamCombo(perk,person);
+    if (combo) {
+      const bonus = el('span', undefined, 'perk-link');
+      bonus.append(el('b', combo.ally ? '✦ ' : '◇ '), combo.title);
+      copy.append(bonus);
+      card.dataset.linked = String(!!combo.ally);
+      card.dataset.combo = combo.title;
     }
     const medallion = el('span', undefined, 'perk-medallion');
     medallion.append(A.perkIllustration(perk, tier));
@@ -263,7 +326,7 @@
   const rescuePhase = c => c.casualty ? c.casualty.stabilizedAt ?? -1 : null;
   const role = c => condition(c) || (C.journeyOf(state, c) ? 'В походе' : C.jobs[c.job]);
   const settlerNeeds = {
-    stress: ['danger', 'На грани срыва'], crisis: ['danger', 'Нервный срыв'],
+    stress: ['danger', 'На грани срыва'], crisis: ['danger', 'Нервный срыв'], departure: ['danger', 'Может уйти из лагеря'],
     downed: ['meds', 'Нужна помощь с переносом'], critical: ['meds', 'Тяжёлое состояние'], sick: ['meds', 'Нужна помощь'], hunger: ['food', 'Сильный голод'],
     recovery: ['moon', 'Восстанавливается'], shelter: ['snow', 'Идёт в укрытие'], shade: ['heat', 'Ищет прохладу']
   };
@@ -271,6 +334,7 @@
     if (c.dead || C.away(state, c)) return '';
     if (c.casualty) return 'downed';
     if (c.hp < 36) return 'critical';
+    if (C.departureStatus(state,c)?.warning) return 'departure';
     if (c.sick) return 'sick';
     if (c.hunger >= 48) return 'hunger';
     if (C.crisis(c.task)) return 'crisis';
@@ -364,7 +428,7 @@
     if (casualtyCount.textContent !== String(casualties)) casualtyCount.textContent = casualties;
     const timeOfDay = hour >= 40 || hour < 12 ? 'night' : hour < 20 ? 'dawn' : 'day';
     audio?.update(state.weather, timeOfDay,
-      state.colonists.some(c => c.defense || c.task?.swingAt !== undefined));
+      state.colonists.some(c => c.defense || c.task?.swingAt !== undefined), C.seasonTransition(state));
     for (const [item, [label, low]] of Object.entries(resources)) {
       const value = $(item);
       const amount = state.stock[item] + (item === 'food' ? meals : 0);
@@ -481,7 +545,7 @@
       const button = $('people').children[i];
       const label = c.name + ' · ' + role(c) + (c.dead ? '' : ' · ' + taskLabel(c.task));
       const need = needs[i];
-      const urgent = ['critical','downed','crisis','sick','hunger','stress'].includes(need);
+      const urgent = ['critical','downed','crisis','sick','hunger','stress','departure'].includes(need);
       if (urgent) urgentCount++;
       const show = filter === 'all' || filter === 'pins' && pins.has(c.id) || !c.dead && (
         filter === c.job || filter === 'help' && urgent || filter === 'idle' && !c.task && !C.away(state,c) ||
@@ -1324,6 +1388,9 @@
     const anchor = C.buildingAnchor(state, pos), tile = state.tiles[anchor];
     const visitors = visitorsAt(pos);
     const choices = visitors.map(entry => ({ kind: 'visitor', id: entry.person.id }));
+    for (const child of state.children ?? []) {
+      if (child.pos === pos) choices.push({kind:'child', id:child.id});
+    }
     const foreignSite = C.knownFactions(state).some(group => group.pos === pos || C.ownerOf(state, pos) === group.id);
     if (foreignSite || visitors.some(entry => entry.prisoner) ||
         state.valley?.prisoners.some(p=>p.status==='captive' && p.pos===pos)) choices.push({ kind: 'factions' });
@@ -1347,6 +1414,7 @@
       choice.kind === mapSelection.kind && choice.id === mapSelection.id) : -1;
     const choice = choices[(previous + 1) % choices.length];
     if (choice.kind === 'person') selectSettlers([choice.person]);
+    else if (choice.kind === 'child') showFamily(choice.id);
     else if (choice.kind === 'visitor') inspectVisitor(choice.id);
     else {
       selectedGroup.clear(); selected = null; view.follow = null; target = anchor;
@@ -1976,7 +2044,8 @@
     updatePanel = () => {
       const wolves = C.activeAnimals(state).filter(animal => animal.den === patrolDen).length;
       const text = site.cleared ? 'Логово расчищено. Пища и железо ждут переноски.' :
-        'Волков в логове: ' + wolves + '. Соберите дозор из нескольких поселенцев.';
+        'Волков в логове: ' + wolves + '. В радиусе ' + info.unsafeRadius +
+        ' клеток поселенцы откладывают работу. После расчистки они продолжат её сами.';
       if (status.textContent !== text) status.textContent = text;
       for (const [person, button] of buttons) {
         const assigned = person.patrol === site.pos;
@@ -2107,16 +2176,61 @@
     };
     updatePanel();
   }
+  const rescueDelays = {
+    disabled: 'Включите работу «Медицина»', busy: 'Нет свободного медика',
+    range: 'Нет медика в радиусе 20 клеток', blocked: 'Нет безопасного пути в пределах 20 клеток',
+    late: 'Медики не успевают. Выберите кого-то ближе'
+  };
+  const rescueHours = ticks => (ticks / 2).toLocaleString('ru-RU') + ' ч';
   function casualtyText(status) {
-    const action = status.carrying ? `${status.worker} несёт раненого` : status.unsafe ? 'Рядом противник' :
-      status.worker ? `${status.worker} идёт на помощь` : status.remaining === null ? 'На месте оказана первая помощь' : 'Ждёт помощи';
-    const time = status.remaining === null ? '' : ' · на помощь ' + (status.remaining / 2).toLocaleString('ru-RU') + ' ч';
-    return action + time;
+    if (status.carrying) return `${status.worker} несёт раненого`;
+    if (status.remaining === null) return 'Первая помощь оказана' +
+      (status.worker ? ' · ' + status.worker + ' готовит переноску' : '');
+    const time = ' · осталось ' + rescueHours(status.remaining);
+    if (status.standby) return status.worker + (status.unsafe ? ' ждёт безопасного прохода' : ' готовится подойти') + time;
+    if (status.unsafe) return 'Рядом противник' + time;
+    if (!status.worker) return ['Ждёт помощи', rescueDelays[status.delay]].filter(Boolean).join(' · ') + time;
+    if (status.stuck) return status.worker + ' не может пройти · проход занят' + time;
+    const action = status.late ? 'задерживается' : status.emergency ? 'спешит на помощь' : 'идёт на помощь';
+    return status.worker + ' ' + action + ' · помощь примерно через ' + rescueHours(status.eta) + time;
   }
   function illnessText(c) {
     const slowdown = Math.round((1-C.illnessWorkRate(state,c))*100);
     const duration = (c.sick/2).toLocaleString('ru-RU');
     return condition(c) + ' · без лечения ещё ' + duration + ' ч · скорость работы −' + slowdown + '%';
+  }
+  function injuryCard(c) {
+    const box = el('div',undefined,'injury-card');
+    const effects = el('p'), estimate = el('p');
+    const shift = action('Лёгкая смена',' ',() => {
+      if (command({kind:'lightDuty',person:c.id,enabled:!c.lightDuty})) {
+        save(); hud(); updatePanel();
+      }
+    });
+    box.append(effects,estimate,shift);
+    const hours = ticks => (ticks/2).toLocaleString('ru-RU') + ' ч';
+    function refresh() {
+      const info = C.injuryStatus(c);
+      box.hidden = !info || c.dead || !!c.casualty || C.away(state,c);
+      if (box.hidden) return;
+      const labels = info.symptoms.join('. ');
+      const times = 'До снятия ограничений · без нагрузки ' + hours(info.ordinary) +
+        ', в кровати ' + hours(info.bed) + ', в лазарете ' + hours(info.hospital) +
+        '. При постоянной нагрузке до ' + hours(info.loaded);
+      if (effects.textContent !== labels) effects.textContent = labels;
+      if (estimate.textContent !== times) estimate.textContent = times;
+      shift.disabled = !C.canRecover(state,c) || C.crisis(c.task);
+      const title = info.lightDuty ? 'Снять лёгкую смену' : 'Лёгкая смена';
+      if (shift.firstChild.textContent !== title) {
+        shift.firstChild.textContent = title;
+      }
+      const hint = info.lightDuty ? 'Снова разрешить тяжёлые работы' :
+        'До восстановления исключить рубку, добычу, стройку и переноску. Прямые приказы сохраняются';
+      if (shift.lastChild.textContent !== hint) shift.lastChild.textContent = hint;
+      shift.classList.toggle('chosen', info.lightDuty);
+      shift.setAttribute('aria-pressed',String(info.lightDuty));
+    }
+    return {box,refresh};
   }
   const treatmentLabel = ({worker,patient,task}) => (worker === patient ? 'Самолечение' : worker.name) +
     ' · ' + (task.hospital ? 'больничная кровать' : task.clinic ? 'лазарет' : 'встреча с пациентом') + ' · 1 лекарство';
@@ -2125,10 +2239,56 @@
     if (plan.reason) return message(plan.reason,true);
     if (command({kind:'treat',person:plan.worker.id,target:id})) { save(); hud(); updatePanel?.(); }
   }
+  function rescuePicker(patient) {
+    const box = el('div', undefined, 'rescue-picker');
+    const select = el('select');
+    select.setAttribute('aria-label', 'Выбрать спасателя');
+    const order = { job:'rescue', target:patient.id };
+    const send = action('Отправить на помощь', ' ', () => {
+      const person = Number(select.value);
+      if (command({kind:'carry', person, ...order})) {
+        select.value = '';
+        save();
+        hud();
+      } else message('Обстановка изменилась. Проверьте путь спасателя.');
+      updatePanel?.();
+    });
+    box.append(select, send);
+    let roster, preview;
+    function refresh(status) {
+      box.hidden = !status || status.carrying || status.unsafe || !!state.result;
+      if (box.hidden) { preview = null; return; }
+      const crew = C.campCrew(state).filter(c => !c.casualty);
+      const ids = crew.map(c => c.id).join(',');
+      if (ids !== roster) {
+        roster = ids;
+        const selected = select.value;
+        const list = crew.sort((a,b) => C.distance(a.pos,patient.pos) - C.distance(b.pos,patient.pos));
+        select.replaceChildren(new Option('Выбрать спасателя', ''), ...list.map(c => new Option(c.name, c.id)));
+        select.value = list.some(c => String(c.id) === selected) ? selected : '';
+        preview = null;
+      }
+      send.hidden = !select.value;
+      if (send.hidden) { preview = null; return; }
+      // Only preview the selected route. The simulation checks it again on dispatch.
+      const key = [state.tick, select.value, status.worker, status.remaining].join('/');
+      if (key === preview) return;
+      preview = key;
+      const {worker, reason, timing} = C.carryPlan(state, order, [Number(select.value)]);
+      send.disabled = !worker;
+      send.lastElementChild.textContent = reason || [
+        timing ? 'Помощь примерно через ' + rescueHours(timing.eta) + ' · осталось ' + rescueHours(status.remaining) : 'Перенести в укрытие',
+        worker?.task && 'Прервёт текущее дело',
+        status.worker && 'Заменит другого спасателя'
+      ].filter(Boolean).join(' · ');
+    }
+    select.addEventListener('change', () => refresh(C.casualtyStatus(state, patient)));
+    return {box, refresh};
+  }
   function paintTriage() {
     title('Раненые и больные');
     const supplies = el('p', undefined, 'shelter-status');
-    description('Поселенцы с включённой медициной придут на помощь, когда рядом станет безопасно. Они перенесут раненого под крышу или окажут помощь на месте.');
+    description('Медики ждут безопасного прохода. Если времени мало, они могут помочь с соседней клетки. Нажмите на имя раненого, чтобы выбрать спасателя.');
     put(supplies);
     const empty = el('p', 'В лагере сейчас все здоровы.');
     const rows = state.colonists.map(c => {
@@ -2139,7 +2299,7 @@
     });
     const queue = el('div', undefined, 'care-queue');
     queue.append(...rows.map(({button})=>button));
-    put(empty,queue);
+    put(empty, queue, action('Назначить медиков', 'Выбрать поселенцев и приоритет работы', () => openWorkBranch('heal')));
     updatePanel = () => {
       if (rows.length !== state.colonists.length || rows.some(({c},i)=>c!==state.colonists[i])) { paintSheet(); return; }
       const stock = 'Лекарства · ' + state.stock.meds;
@@ -2158,8 +2318,10 @@
         count++;
         const casualty = C.casualtyStatus(state, c);
         const treatment = medics.has(c.id) ? 'Лечит · ' + medics.get(c.id) : !state.stock.meds ? 'Нет лекарств' : 'Ожидает лечения';
+        const injury = C.injuryStatus(c);
         const text = casualty ? casualtyText(casualty) : Math.floor(c.hp) + '% здоровья · ' +
-          (c.sick ? illnessText(c) + ' · ' + treatment : healthReasonText(alert) || taskLabel(c.task));
+          (c.sick ? illnessText(c) + ' · ' + treatment : healthReasonText(alert) || taskLabel(c.task)) +
+          (injury ? ' · ' + (injury.lightDuty ? 'Лёгкая смена' : 'Травма') + ' · ' + tripHours(injury.ordinary) + ' без нагрузки' : '');
         button.classList.toggle('chosen', !!casualty);
         if (status.textContent !== text) status.textContent = text;
       }
@@ -2272,6 +2434,7 @@
         const values = [person.damage && 'Нанесено ' + person.damage,
           person.prevented && 'Заблокировано ' + person.prevented + ' · ' + plural(person.blocks, ['блок', 'блока', 'блоков']),
           person.healed && 'Восстановлено ' + Math.round(person.healed) + ' здоровья · ' + plural(person.casts, ['лечение', 'лечения', 'лечений']),
+          person.rallied && 'Держать строй · +' + Math.round(person.rallied) + ' здоровья',
           person.combos && 'Ударов в просвет · ' + person.combos].filter(Boolean);
         if (!values.length) continue;
         const row = el('div', undefined, 'raid-combat-row');
@@ -2386,9 +2549,35 @@
       return buttons;
     }
     const fuel = switches('fuelMode', { demand: 'По спросу', reserve: 'В запас', off: 'Не топить' });
+    const supply = action('Снабжение цеха', ' ', () => {
+      const current = C.industryStatus(state), run = current.supplyRun;
+      if (run?.worker !== undefined) { focusPerson(run.worker,true); return; }
+      if (run?.status === 'disabled') { openWorkBranch('haul'); return; }
+      if (run?.status === 'warehouse' && run.spot === undefined) { open('stockpiles'); return; }
+      if (run?.spot !== undefined && !state.result) {
+        if (C.setOrder(state,run.spot,'stockpile')) {
+          save();
+          message('Склад у цеха размечен');
+        }
+        updatePanel();
+        return;
+      }
+      const output = state.piles.find(item=>item.pos===current.outlet);
+      if (output && !output.urgent && !state.result && C.prioritizePile(state,output.pos,output.key)) {
+        save();
+        updatePanel();
+        return;
+      }
+      const pos = current.outlet ?? run?.source ?? current.station;
+      if (pos===undefined) return;
+      target=pos;
+      view.follow=null;
+      recenter(pos);
+      open('tile',null,pos);
+    },'line-supply');
     box.append(heading, sources, daily, build,
       switches('priority', { climate: 'Сначала климат', industry: 'Сначала цех' }),
-      fuel, hint, el('strong', 'Автоматика'), status, recipe, options);
+      fuel, hint, el('strong', 'Автоматика'), status, supply, recipe, options);
     const rows = [...Object.entries(C.lines), [null, { name: 'Остановить' }]].map(([line, spec]) => {
       const button = action(spec.name, spec.recipe, () => run({ kind: 'industry', line }));
       options.append(button);
@@ -2420,6 +2609,35 @@
         button.setAttribute('aria-pressed', String(active));
       }
       status.textContent = plan.reason || 'Работает · партия раз в ' + plan.interval / 2 + ' ч.';
+      supply.hidden = plan.station===undefined;
+      if (!supply.hidden) {
+        const trip = plan.supplyRun;
+        const worker = trip && state.colonists.find(c=>c.id===trip.worker);
+        const pile = state.piles.find(item=>item.pos===plan.outlet);
+        const local = plan.nearby===undefined ? C.builds[C.lines[plan.line].site].name :
+          'У цеха · ' + plan.nearby + ' / 2 ' + C.cargoLabel(state,C.lines[plan.line].input);
+        let label = 'Показать цех', detail = local;
+        if (worker) {
+          label = 'Показать переносчика · ' + worker.name;
+          const progress = trip.status==='paused' ? ' · ' + (worker.task ? taskLabel(worker.task) : 'ждёт пути') :
+            (trip.status==='haul' ? ' · до сырья ' : ' · до склада ') + trip.steps + ' кл.';
+          detail = trip.status==='isolated' ? 'Откройте проход или назначьте другого переносчика' :
+            trip.amount + ' ' + C.cargoLabel(state,trip.key) + progress;
+        } else if (trip?.status==='warehouse') {
+          label = trip.spot!==undefined && !state.result ? 'Разметить склад у цеха' : 'Проверить склады';
+          detail = 'Нужна свободная клетка для сырья в пределах ' + plan.reach + ' шагов';
+        } else if (trip?.status==='disabled') label = 'Назначить переносчика';
+        else if (trip?.status==='ready' && trip.source!==undefined) label = 'Показать сырьё';
+        else if (trip?.status==='blocked') detail = 'Проверьте проход между складом и цехом';
+        else if (plan.outlet!==undefined) {
+          label = pile && !pile.urgent && !state.result ? 'Унести продукцию в первую очередь' : 'Показать место выгрузки';
+          detail = pile ? pile.amount + ' ' + C.cargoLabel(state,pile.key) +
+            (pile.urgent ? ' · срочная переноска' : ' · ждёт переноски') : 'Место занято складом';
+        }
+        supply.dataset.status = trip?.status ?? 'local';
+        if (supply.firstElementChild.textContent!==label) supply.firstElementChild.textContent=label;
+        if (supply.lastElementChild.textContent!==detail) supply.lastElementChild.textContent=detail;
+      }
       recipe.textContent = '2 энергии на партию · готово партий ' + (state.grid?.batches ?? 0);
       for (const { line, button, spec } of rows) {
         const active = line === (state.grid?.line ?? null);
@@ -2473,8 +2691,18 @@
       button.append(cost, progress, bar);
       const follow = structures.map(type => action('Построить · ' + C.builds[type].name, '', () => selectTool(type)));
       if (tech.plan) follow.push(action('Открыть походы', '', () => open('trails')));
-      group.box.append(button, ...follow);
-      return { id, button, progress, bar, follow, unlock, group, cost };
+      const supply = action('', ' ', () => {
+        const step = C.researchSupply(state,C.researchStatus(state,id));
+        if (step?.tool) selectTool(step.tool);
+        else if (step?.pos !== undefined) {
+          target = step.pos;
+          view.follow = null;
+          recenter(target);
+          open('tile',null,target);
+        }
+      },'research-supply');
+      group.box.append(button, supply, ...follow);
+      return { id, button, progress, bar, follow, unlock, group, cost, supply };
     });
     updatePanel = () => {
       const { count, blocked } = C.researchAccess(state);
@@ -2505,8 +2733,12 @@
       if (status.textContent !== hint) status.textContent = hint;
       bench.hidden = count > 0 || !!state.result;
       for (const group of groups) group.done = 0;
-      for (const { id, button, progress, bar, follow, unlock, group, cost } of rows) {
+      for (const { id, button, progress, bar, follow, unlock, group, cost, supply } of rows) {
         const project = C.researchStatus(state, id);
+        const step = !state.result && C.researchSupply(state,project);
+        supply.hidden = !step;
+        if (step && supply.firstChild.textContent !== step.label) supply.firstChild.textContent = step.label;
+        if (step && supply.lastChild.textContent !== step.detail) supply.lastChild.textContent = step.detail;
         if (project.completed) group.done++;
         if (!group.seen && (project.active || !project.completed && !project.missing.length ||
             group.i === 0 && current === 0)) { group.box.open = true; group.seen = true; }
@@ -2923,15 +3155,24 @@
     put(supplies);
     const plan = el('p');
     put(plan);
-    const children = el('p');
+    const children = action('Дети под опекой', ' ', () => showFamily());
     const refreshChildren = current => {
       const beds = supplies.firstElementChild.lastElementChild, text = lodgingText(current);
       if (beds.textContent !== text) beds.textContent = text;
       plan.hidden = !state.autoColony || !state.plan;
       if (!plan.hidden) plan.textContent = 'Автобот · ' + state.plan.goal;
-      children.hidden = !state.children?.length;
-      if (!children.hidden) children.textContent = 'Под опекой · ' + state.children.map(child =>
-        child.name + ' (' + child.raised + '/28 дн.' + (child.hungry ? ', голод' : '') + ')').join(', ');
+      const count = state.children?.length ?? 0;
+      const pairs = state.colonists.filter(p=>!p.dead && p.spouse != null && p.id < p.spouse).length;
+      const expected = state.expecting?.length ?? 0;
+      children.hidden = !count && !pairs && !expected;
+      if (!children.hidden) {
+        const heading = count ? 'Дети под опекой' : 'Семьи и дети';
+        if (children.firstElementChild.textContent !== heading) children.firstElementChild.textContent = heading;
+        const urgent = (state.children ?? []).filter(child => child.hungry || child.mentor == null);
+        const label = urgent.length ? 'Нужна помощь · ' + urgent.map(c => c.name).join(', ') :
+          ['Пар · ' + pairs,expected ? 'Ждут ребёнка · ' + expected : '',count ? 'Детей · ' + count : ''].filter(Boolean).join('   ');
+        if (children.lastElementChild.textContent !== label) children.lastElementChild.textContent = label;
+      }
     };
     put(children);
     refreshChildren(report);
@@ -3145,6 +3386,13 @@
   function lodgingText(report) {
     return report.beds + ' / ' + report.bedDemand + (report.coveredQueued ? ' · +' + report.coveredQueued + ' под крышей в плане' : '');
   }
+  const portions = n => plural(n,['порция','порции','порций']);
+  const portionGap = n => plural(n,['порции','порций','порций']);
+  const mealDate = tick => 'День ' + (Math.floor(tick / C.DAY)+1) + ' · ' + clockLabel(tick);
+  function foodWarning({firstGap}) {
+    return firstGap ? mealDate(firstGap.tick) + ' · не хватит ' + portionGap(firstGap.short) :
+      'Свободного запаса хватит на сутки';
+  }
   function campReadinessCards(report, linkToLanding) {
     let readiness;
     const cards = el('div', undefined, 'readiness-cards');
@@ -3183,6 +3431,7 @@
         current.fields ? 'Нет растущих посевов' : 'Посевы не размечены';
       setDetail(food, ['Запас ' + reserveLabel(remainingFood === null ? null : remainingFood / C.DAY), crop,
         foodGap && harvest?.remaining > remainingFood ? 'Запас закончится раньше' : '',
+        readiness.provisions.firstGap ? foodWarning(readiness.provisions) : '',
         foodLoose ? 'Ждёт переноски ' + foodLoose : '', current.fields && !farmers ? 'Нужен земледелец' : ''], foodGap);
       recovery.hidden = !foodGap || !!state.result;
       respite.hidden = !readiness.respite;
@@ -3193,10 +3442,32 @@
     return refresh;
   }
   function paintFoodPlan() {
-    title('Еда до урожая');
+    title('Питание на сутки');
     let sources;
-    const estimate = el('p');
+    const forecast = el('section',undefined,'meal-forecast');
+    const headline = el('b'), totals = el('span'), schedule = el('div',undefined,'meal-schedule');
+    forecast.append(headline,totals,schedule,el('small','Учтён свободный запас на складе. Доставка, порча и перекусы изменят прогноз.'));
+    let displayed;
+    let gatherer;
+    const delivery = action('Доставка', ' ', () => {
+      if (gatherer) { focusPerson(gatherer.id,true); return; }
+      const current = sources.shipment;
+      if (!current) return;
+      if (current.worker !== undefined) { focusPerson(current.worker,true); return; }
+      if (current.status === 'storage') { open('stockpiles'); return; }
+      if (current.status === 'disabled') { openWorkBranch('haul'); return; }
+      target = current.pos;
+      view.follow = null;
+      recenter(target);
+      open('tile');
+    },'food-delivery');
+    const showDelivery = (status,name,info) => {
+      if (delivery.firstElementChild.textContent !== name) delivery.firstElementChild.textContent = name;
+      if (delivery.lastElementChild.textContent !== info) delivery.lastElementChild.textContent = info;
+      if (delivery.dataset.status !== status) delivery.dataset.status = status;
+    };
     const haul = action('Перенести пищу первой', ' ', () => {
+      if (!sources.loose) return;
       if (!sources.canHaul) { openWorkBranch('haul'); return; }
       const { pos, key } = sources.loose;
       if (C.prioritizePile(state, pos, key)) { save(); recenter(pos); message('Еда поставлена первой в очередь переноски'); updatePanel(); }
@@ -3206,25 +3477,87 @@
       const pos = sources.berry;
       if (C.setOrder(state, pos, 'forage')) { save(); recenter(pos); message('Куст отмечен для сбора'); updatePanel(); }
     });
-    const ration = action('Беречь пищу', 'Одна трапеза меньше · хуже настроение и больше усталость', () => {
-      if (command({ kind: 'rations', plan: 'light' })) { save(); hud(); updatePanel(); }
+    const ration = action('Беречь пищу', ' ', () => {
+      const plan = state.rations === 'light' ? 'full' : 'light';
+      if (command({ kind:'rations', plan })) { save(); hud(); updatePanel(); }
     });
-    put(estimate, haul, berries, ration, action('Проверить поля', '', () => open('fields')),
+    forecast.insertBefore(delivery,schedule);
+    put(forecast, haul, ration, berries, action('Проверить поля', '', () => open('fields')),
       action('Охота и рыбалка', '', () => open('wildlife')));
     updatePanel = () => {
-      const { remainingFood } = C.campReadiness(state);
+      const light = state.rations === 'light';
+      const budget = C.rationForecast(state), alternative = C.rationForecast(state,light ? 'full' : 'light');
       sources = C.foodRecovery(state);
-      const text = remainingFood === null ? 'В лагере сейчас никто не ест.' : 'Запас пищи · ' + reserveLabel(remainingFood / C.DAY);
-      if (estimate.textContent !== text) estimate.textContent = text;
+      const key = JSON.stringify([budget,alternative.missing,alternative.needed,light]);
+      if (displayed !== key) {
+        displayed = key;
+        forecast.dataset.risk = String(!!budget.firstGap);
+        headline.textContent = budget.needed ? foodWarning(budget) : 'На сутки нет запланированных трапез';
+        totals.textContent = 'Запас ' + budget.available + ' · нужно ' + budget.needed +
+          (budget.missing ? ' · дефицит ' + budget.missing : '');
+        schedule.replaceChildren(...budget.schedule.map(meal => {
+          const row = el('div');
+          const groups = [meal.cold ? 'Мороз' : '',meal.children ? 'Дети ' + meal.children : '',
+            meal.captives ? 'Пленные ' + meal.captives : ''].filter(Boolean);
+          const time = el('span',mealDate(meal.tick));
+          if (groups.length) time.append(el('small',groups.join(' · ')));
+          const count = el('span',portions(meal.portions));
+          if (meal.short) {
+            row.dataset.risk = 'true';
+            count.append(el('small','Не хватает ' + meal.short + (meal.rawShort ? ' · пленным нужны продукты' : '')));
+          }
+          row.append(time,count);
+          return row;
+        }));
+        ration.firstElementChild.textContent = light ? 'Вернуть полный паёк' : 'Беречь пищу';
+        const change = Math.abs(budget.needed-alternative.needed);
+        const difference = light ? 'На обед ещё ' + portions(change) :
+          'Без обеда сэкономим ' + plural(change,['порцию','порции','порций']);
+        ration.lastElementChild.textContent = difference +
+          (alternative.missing ? ' · не хватит ' + portionGap(alternative.missing) : ' · хватит на сутки') +
+          (light ? '' : '. Голод усилится, настроение ухудшится.');
+      }
+      const trip = sources.shipment;
+      gatherer = !trip && state.colonists.find(c => !c.dead && c.task?.emergencyGather);
+      delivery.hidden = !trip && !gatherer;
+      if (gatherer) {
+        showDelivery('gather',gatherer.name + ' · срочный сбор',C.decisionReason(state,gatherer));
+      } else if (trip) {
+        const worker = trip.worker === undefined ? null : state.colonists.find(c => c.id === trip.worker);
+        const cargo = C.cargoLabel(state,trip.key);
+        const left = trip.status === 'paused' ? ' · доставка приостановлена' :
+          trip.steps ? ' · осталось ' + plural(trip.steps,['клетка','клетки','клеток']) : ' · на месте';
+        const [name,info] = worker ? [
+          worker.name + ({haul:' идёт за едой',deliver:' несёт еду',paused:' с грузом'})[trip.status],
+          (trip.amount ? trip.amount + ' ' : '') + cargo + left
+        ] : ({
+          storage:['Нет места для еды','Проверьте фильтры и свободные места на складах'],
+          access:['Нет пути к еде','Показать припасы и проверить проход'],
+          danger:['На пути опасно','Показать припасы. Переносчик избегает огня и врагов'],
+          reserved:['Пища уже занята','Эти порции нужны для трапезы или готовки'],
+          disabled:['Нужен переносчик','Открыть приоритеты работы'],
+          shelter:['Переносчики в укрытии',cargo + ' · в очереди до конца непогоды'],
+          queued:['Еда в очереди на переноску',cargo + ' · ждёт свободного переносчика']
+        })[trip.status];
+        showDelivery(trip.status,name,info);
+      }
       haul.hidden = !sources.loose;
       if (sources.loose) {
-        const detail = sources.canHaul ? sources.loose.amount + ' ' + C.cargoLabel(state, sources.loose.key) : 'Назначить переносчика';
+        let detail = sources.loose.amount + ' ' + C.cargoLabel(state, sources.loose.key);
+        if (!sources.canHaul) detail += ' · назначить переносчика';
+        else if (sources.amount < sources.loose.amount) detail += ' · за рейс до ' + portionGap(sources.amount);
+        if (budget.missing && sources.canHaul) {
+          const after = C.rationForecast(state,state.rations,sources.loose,sources.amount);
+          if (after.missing < budget.missing) detail += after.missing ?
+            ' · после доставки не хватит ' + portionGap(after.missing) : ' · если успеть, хватит на сутки';
+          else detail += ' · дефицит сохранится';
+        }
         if (haul.lastElementChild.textContent !== detail) haul.lastElementChild.textContent = detail;
       }
       berries.hidden = sources.berry === undefined;
       const detail = sources.canForage ? 'Отметить куст возле лагеря' : 'Назначить сборщика';
       if (berries.lastElementChild.textContent !== detail) berries.lastElementChild.textContent = detail;
-      ration.disabled = state.rations === 'light';
+      ration.disabled = !!state.result || budget.needed === alternative.needed;
     };
     updatePanel();
   }
@@ -3737,11 +4070,20 @@
       else if (housing.builderNeeded) openWorkBranch('build');
       else selectTool('wall', true);
     });
-    const reason = { access: 'Нет прохода от лагеря', supply: 'Запас занят или недоступен',
+    const reason = { wildlife: 'Работы приостановлены · рядом логово', access: 'Нет прохода от лагеря', supply: 'Запас занят или недоступен',
       builder: 'Нужен строитель', haul: 'Нужен подвоз на склад', shortage: 'Не хватает материалов' };
-    put(help, empty, list);
+    let danger;
+    const warning = action('Показать логово', ' ', () => { if (danger) inspectDen(danger.den); });
+    put(warning, help, empty, list);
     updatePanel = () => {
       const entries = C.constructionQueue(state, true);
+      danger = entries.find(entry => entry.den);
+      warning.hidden = !danger;
+      if (danger) {
+        const count = entries.filter(entry => entry.den === danger.den).length;
+        const text = 'Приостановлено строек рядом · ' + count + '. После расчистки работы возобновятся.';
+        if (warning.lastElementChild.textContent !== text) warning.lastElementChild.textContent = text;
+      }
       const report = C.settlementReport(state);
       housing = C.housingStatus(state, report);
       housing.builderNeeded = entries.some(entry => entry.blocked === 'builder');
@@ -3910,6 +4252,7 @@
     open(panelName);
   }
   function startRun(options, seed) {
+    timing = null;
     overlayPin = beautyCache = airCache = null;
     guide = Tutorial.restore();
     lessonCheck = lessonKey = null;
@@ -4136,7 +4479,10 @@
       box.hidden = c.dead || !!c.casualty || C.away(state,c);
       if (box.hidden) return;
       const place = C.surroundings(state, c.pos), points = Math.round(C.relaxation(c));
-      const warning = C.crisis(c.task) ? 'Срыв' : c.distress >= 12 ? 'Может уйти' : c.strain >= 4 ? 'На грани срыва' : '';
+      const risk = C.departureStatus(state,c);
+      const warning = risk ? 'Может уйти · ' + (risk.paused ? 'отсчёт приостановлен' :
+        'через ' + (risk.remaining * 24 / C.DAY).toLocaleString('ru') + ' ч') :
+        C.crisis(c.task) ? 'Срыв' : c.strain >= 4 ? 'На грани срыва' : '';
       const planned = c.leisurePlan ? 'Далее · ' + outings[c.leisurePlan] : '';
       toggle.firstElementChild.textContent = 'Досуг ' + points + '%  ·  Красота ' + signedValue(place.score);
       toggle.children[1].textContent = [warning, planned || 'Настроение и планы'].filter(Boolean).join(' · ');
@@ -4154,9 +4500,12 @@
       }
       const m = c.memory;
       memory.hidden = !m;
-      if (m) memory.textContent = 'Воспоминание · ' + (m.topic ?? outings[m.kind] ?? (m.kind === 'support' ? 'Поддержка друга' : 'После срыва')) +
-        (m.name ? ' · ' + m.name : '') + ' · ' + signedValue(m.mood) + ' к настроению';
-      tip.textContent = warning ? 'Помогут еда, отдых и беседа. Во время срыва на помощь может прийти друг.' :
+      if (m) memory.textContent = 'Воспоминание · ' + (m.topic ?? outings[m.kind] ??
+        (m.kind === 'breather' ? 'Короткая передышка' : m.kind === 'support' ? 'Поддержка друга' : 'После срыва')) +
+        (m.name ? ' · ' + m.name : '') + ' · ' + signedValue(m.mood) + ' к настроению' +
+        (m.childhoodBonus ? ' · привычка из детства +' + (+m.childhoodBonus.toFixed(1)).toLocaleString('ru') + ' к досугу' : '');
+      tip.textContent = risk ? 'При настроении выше 12 отсчёт сбросится. ' + risk.help :
+        warning ? 'Помогут еда, отдых и беседа. Во время срыва на помощь может прийти друг.' :
         'План на следующую передышку. Коснитесь ещё раз для отмены. Смена занятия даёт больше досуга.';
       for (const { button, kind } of actions) {
         const chosen = c.leisurePlan === kind;
@@ -4188,6 +4537,197 @@
     }
     return { stats, refresh };
   }
+  const yearsText = age => age ? plural(age,['год','года','лет']) : 'до года';
+  function childhoodInterest(pref) {
+    if (pref.kind === 'friend') return 'Дружба с детства · ' + pref.name + '. Разговоры с этим другом дают до +8 к досугу.';
+    if (pref.kind === 'curious') return 'Любознательность · ' + C.workTypes[pref.job].name +
+      '. Беседы с теми, кто лучше знает это дело, дают до +8 к досугу.';
+    return 'Любовь к прогулкам · до +8 к досугу за прогулку.';
+  }
+  function familyTree() {
+    const tree = el('details',undefined,'family-tree');
+    const heading = el('summary','Семейное древо'), list = el('div');
+    tree.append(heading,list);
+    let signature, current;
+    function refresh(person) {
+      current = person;
+      if (!tree.open) return;
+      const relatives = C.relatives(state,person);
+      const key = relatives.map(({who,role,absent})=>[who.id,role,absent,who.dead,who.raised != null,C.infant(who)].join('/')).join(',');
+      if (signature === key) return;
+      signature = key;
+      list.replaceChildren();
+      if (!relatives.length) list.append(el('p','Записей о родных пока нет.'));
+      for (const {who,role,absent} of relatives) {
+        const label = role + ' · поколение ' + who.generation;
+        if (absent || who.dead) {
+          list.append(el('p',who.name + ' · ' + label + (absent ? ' · вне лагеря' : ' · в памяти семьи')));
+          continue;
+        }
+        const row = action(who.name,label,()=>{
+          if (state.children?.some(p=>p.id === who.id)) showFamily(who.id);
+          else if (state.colonists.some(p=>p.id === who.id && !p.dead)) focusPerson(who.id,true);
+        },'kin');
+        row.prepend(portraitFor(who));
+        list.append(row);
+      }
+    }
+    tree.ontoggle = () => { if (current) refresh(current); };
+    return {tree,refresh};
+  }
+  function showFamily(id = null) {
+    familyFocus = id;
+    selectedGroup.clear();
+    selected = target = view.follow = null;
+    if (id !== null) {
+      const ward = state.children?.find(p => p.id === id);
+      if (ward?.pos != null) recenter(ward.pos);
+    }
+    hud();
+    open('family');
+  }
+  function childActivity(child) {
+    const plan = child.outing;
+    if (child.hungry) return 'Голод · взросление приостановлено';
+    if (child.mentor == null) return 'Нужен опекун';
+    if (!plan) return 'В лагере';
+    if (plan.kind === 'sleep' && !C.childSheltered(state,child)) return 'Ночлег без крыши';
+    return (plan.path.length ? 'В пути · ' : '') + C.childActivities[plan.kind];
+  }
+  function paintFamily() {
+    const family = () => state.children ?? [];
+    if (familyFocus == null) {
+      title('Семьи и дети');
+      const rows = new Map(), list = el('div',null,'family-list');
+      const homes = el('div',null,'family-list');
+      put(list,homes);
+      let signature;
+      updatePanel = () => {
+        const present = new Map(state.colonists.filter(p=>!p.dead).map(p=>[p.id,p]));
+        const waiting = new Set();
+        const pairs = [];
+        for (const pending of state.expecting ?? []) {
+          for (const p of pending.parents) waiting.add(p.id);
+          pairs.push({id:pending.parents.find(p=>present.has(p.id))?.id,
+            label:pending.parents.map(p=>p.name).join(' и '),detail:'Ждут ребёнка · день ' + pending.due});
+        }
+        for (const p of present.values()) {
+          const other = present.get(p.spouse);
+          if (!other || other.id <= p.id || waiting.has(p.id) || waiting.has(other.id)) continue;
+          pairs.push({id:p.id,label:p.name + ' и ' + other.name,detail:'В паре · открыть планы семьи'});
+        }
+        if (!family().length && !pairs.length) { close(); return; }
+        const next = JSON.stringify(pairs);
+        if (signature !== next) {
+          signature = next;
+          homes.replaceChildren(...pairs.map(({id,label,detail})=>action(label,detail,()=>{
+            if (id == null || !state.colonists.some(p=>p.id === id && !p.dead)) return;
+            focusPerson(id,true);
+            const family = $('sheet').querySelector('.family-home')?.closest('details');
+            if (family) { family.open = true; family.scrollIntoView({block:'start'}); }
+          },'',id == null)));
+        }
+        list.hidden = !family().length;
+        homes.hidden = !pairs.length;
+        for (const [id,row] of rows) if (!family().some(p => p.id===id)) { row.remove(); rows.delete(id); }
+        for (const child of family()) {
+          if (!rows.has(child.id)) {
+            const row = action(child.name,' ',()=>showFamily(child.id));
+            rows.set(child.id,row); list.append(row);
+          }
+          const text = yearsText(C.ageStatus(child).age) + ' · ' + childActivity(child);
+          const label = rows.get(child.id).lastElementChild;
+          if (label.textContent !== text) label.textContent = text;
+        }
+      };
+      updatePanel();
+      return;
+    }
+    const id = familyFocus, ward = () => family().find(p => p.id === id);
+    if (!ward()) { close(); return; }
+    const card = el('div',undefined,'person-heading family-card'), line = el('p');
+    card.append(portraitFor(ward()), line);
+    const growth = el('div',undefined,'family-progress'), days = el('b'), bar = meter(0), practice = el('small');
+    const interest = el('small');
+    let baby = C.infant(ward());
+    growth.append(days,bar,practice,interest);
+    const locate = action('Показать на карте',' ',()=>{
+      const child = ward();
+      if (child?.pos == null) return;
+      close(); recenter(child.pos,true);
+    });
+    const teacher = action('Опекун',' ',()=>{ if (ward()?.mentor != null) focusPerson(ward().mentor,true); });
+    const change = el('details',undefined,'life-story'), candidates = el('div');
+    change.append(el('summary','Сменить опекуна'),candidates);
+    const studies = el('details',undefined,'life-story'), subjects = el('div');
+    studies.append(el('summary','Выбрать ремесло'),el('p','У каждого ремесла свой счёт уроков. При взрослении опыт даёт выбранное ремесло. За день можно пройти один урок.'),subjects);
+    const help = action('Найти еду','Проверить урожай, припасы и паёк',()=>open('foodPlan'));
+    const beds = action('Проверить ночлег','Свободные клетки под крышей',()=>open('buildQueue'));
+    const kin = familyTree();
+    put(card,growth,kin.tree,help,beds,studies,locate,teacher,change,action('Все дети','',()=>showFamily()));
+    let options, subjectsKey;
+    updatePanel = () => {
+      const child = ward();
+      if (!child) {
+        if (state.colonists.some(p => p.id === id)) focusPerson(id,true);
+        else close();
+        return;
+      }
+      const {stage,age} = C.ageStatus(child);
+      if (baby !== C.infant(child)) {
+        baby = C.infant(child);
+        card.firstElementChild.replaceWith(portraitFor(child));
+      }
+      const adult = state.colonists.find(p => p.id === child.mentor && !p.dead);
+      title(child.name + (age ? ' · ' + yearsText(age) : ''));
+      line.textContent = stage + ' · поколение ' + child.generation + '\n' + childActivity(child);
+      kin.refresh(child);
+      const goal = C.growingDays(child);
+      days.textContent = child.raised >= goal ? 'Взросление · ждёт безопасного выхода' : 'Сытые дни · ' + child.raised + ' из ' + goal;
+      bar.firstElementChild.style.width = child.raised * 100 / goal + '%';
+      practice.textContent = age < 6 ? 'Уроки с шести лет · ' + C.workTypes[child.job].name :
+        C.workTypes[child.job].name + ' · ' + C.startingExperience(child) +
+        ' опыта при взрослении' + (child.learnedToday ? ' · урок пройден' : '');
+      const pref = C.childhoodPreference(child);
+      interest.hidden = !pref;
+      if (pref) interest.textContent = 'После взросления · ' + childhoodInterest(pref);
+      locate.lastElementChild.textContent = 'В лагере нужна 1 порция в день';
+      teacher.hidden = !adult;
+      teacher.lastElementChild.textContent = adult ? adult.name + ' · ' + C.workTypes[child.job].name + ' ' + adult.skills[child.job].level + ' ур.' : '';
+      help.hidden = !child.hungry;
+      beds.hidden = child.outing?.kind !== 'sleep' || C.childSheltered(state,child);
+      const {guardians,subjects:topics} = C.familyStatus(state,id);
+      const key = [child.mentor,child.job,...topics.map(p=>[p.job,p.level,p.lessons].join('/'))].join(',');
+      if (key !== subjectsKey) {
+        subjectsKey = key;
+        subjects.replaceChildren();
+        if (!topics.length) subjects.append(el('p','Нужен свободный опекун с навыком от 2-го уровня.'));
+        for (const topic of topics) {
+          const current = topic.job === child.job;
+          const xp = C.startingExperience({raised:child.raised,lessons:topic.lessons});
+          subjects.append(action(C.workTypes[topic.job].name,
+            (current ? 'Выбрано · ' : '') + 'опекун ур. ' + topic.level + ' · при взрослении ' + xp + ' опыта',()=>{
+              if (command({kind:'studyTrade',person:child.mentor,child:id,job:topic.job})) {
+                studies.open=false; save(); updatePanel();
+              } else message('Проверьте опекуна и его навыки',true);
+            },current?'chosen':'',current));
+        }
+      }
+      const signature = guardians.map(p => p.id+'/'+p.skills[child.job].level).join(',');
+      if (signature === options) return;
+      options = signature;
+      candidates.replaceChildren();
+      if (!guardians.length) candidates.append(el('p','Сейчас нет свободного взрослого в лагере.'));
+      for (const p of guardians) {
+        const lvl = p.skills[child.job].level;
+        candidates.append(action(p.name, C.workTypes[child.job].name + ' · ур. ' + lvl +
+          (lvl < 2 ? ' · для уроков нужен ур. 2' : ' · может учить'),()=>{
+          if (command({kind:'guardian',person:p.id,child:id})) { change.open = false; save(); updatePanel(); }
+        }));
+      }
+    };
+    updatePanel();
+  }
   function lifeStory(c) {
     const history = el('details', undefined, 'life-story');
     const summary = el('summary'), entries = el('div');
@@ -4198,15 +4738,32 @@
     };
     const family = el('details', undefined, 'life-story');
     const heading = el('summary', 'Семья и ученики');
-    const status = el('p'), child = el('p');
+    const status = el('p'), child = action('Под опекой',' ',()=>{
+      const ward = C.household(state,c.id).child;
+      if (ward) showFamily(ward.id);
+    });
+    const heirs = el('div');
     const adult = action('Пригласить ученика', '6 еды · сразу приступит к работе', () => invite('apprentice'));
     const foster = action('Взять ребёнка под опеку', '6 еды и 1 в день · через 28 сытых дней вырастет преемник', () => invite('foster'));
-    family.append(heading, status, child, adult, foster);
+    const kin = familyTree();
+    const home = el('div',null,'family-home'), couple = el('b'), outlook = el('small');
+    const plan = action('Планировать ребёнка','Подготовка · 6 еды. Через ' + C.pregnancyDays +
+      ' дней родится ребёнок. Затем нужна 1 порция в день.',()=>{
+      const other = c.spouse;
+      if (other == null || !command({kind:'planChild',person:c.id,partner:other})) {
+        message('Планы семьи изменились',true);
+      } else save();
+      refresh();
+    },'primary');
+    home.append(couple,outlook,plan);
+    const craft = el('p');
+    family.append(heading, home, child, kin.tree, craft, heirs, status, adult, foster);
     put(history, family);
-    let latest;
+    let latest, heirKey;
     function refresh() {
       family.hidden = c.dead || !!state.result;
-      summary.textContent = 'История жизни · поколение ' + c.generation;
+      const age = C.ageStatus(c);
+      summary.textContent = 'История жизни · поколение ' + c.generation + ' · ' + yearsText(age.age);
       if (latest !== c.history[0] || !entries.childElementCount) {
         latest = c.history[0];
         entries.replaceChildren(...c.history.map(event => el('p', 'День ' + (1 + Math.floor(event.tick / C.DAY)) + ' · ' + event.text)));
@@ -4214,12 +4771,35 @@
       }
       if (!family.open || family.hidden) return;
       const info = C.household(state, c.id);
+      const {partner,expected,reason,mentor,job} = C.familyPlan(state,c.id);
+      couple.textContent = expected ? 'Ждём ребёнка · день ' + expected.due :
+        partner ? 'В паре · ' + partner.name : 'Отношения';
+      outlook.textContent = expected ? expected.parents.map(p=>p.name).join(' и ') +
+        ' · место в лагере учтено. Навык семьи · ' + C.workTypes[expected.job].name :
+        reason || 'Будущий наставник · ' + mentor.name + ' · ' + C.workTypes[job].name;
+      plan.hidden = !!reason;
+      kin.refresh(c);
+      craft.hidden = !c.inherited;
+      if (c.inherited) {
+        const teachers = c.inherited.teachers ?? [state.colonists.find(p => p.id === c.inherited.from)?.name ?? 'Наставник'];
+        craft.textContent = C.workTypes[c.inherited.job].name + ' · ' + [...teachers,c.name].join(' → ');
+      }
       status.textContent = info.reason || 'Передаст навык «' + C.workTypes[info.job].name + '». Следующее приглашение через двое суток.';
       adult.disabled = !!info.reason;
-      foster.disabled = !!info.reason || !!info.child;
+      foster.disabled = !!info.reason || !!info.child || !!expected;
       child.hidden = !info.child;
-      if (info.child) child.textContent = 'Под опекой · ' + info.child.name + ' · ' + info.child.raised + '/' + info.season +
+      if (info.child) child.lastElementChild.textContent = info.child.name + ' · ' + info.child.raised + '/' + info.season +
         ' дн.' + (info.child.hungry ? ' · не хватает еды' : '');
+      const successors = C.familyStatus(state,c.id).successors;
+      const signature = [age.senior,...successors.map(p => p.id)].join('/');
+      if (signature === heirKey) return;
+      heirKey = signature;
+      heirs.replaceChildren();
+      if (age.senior) heirs.append(el('p','Старшее поколение · +2 опыта на уроках, тяжёлый труд требует на 20% больше сил.'));
+      for (const p of successors) heirs.append(action('Передать дело · ' + p.name,
+        C.workTypes[p.job].name + ' · ученику +6 опыта и высокий приоритет. Наставнику — обычный вместо высокого.',()=>{
+          if (command({kind:'handover',person:c.id,student:p.id})) { save(); refresh(); }
+        }));
     }
     family.ontoggle = refresh;
     return refresh;
@@ -4244,7 +4824,14 @@
       for (const id of new Set(c.perks)) {
         const perk = C.perks.find(p => p.id === id);
         const rank = c.perks.filter(key => key === id).length;
-        put(perkCard(perk, rank, c));
+        let card = perkCard(perk, rank, c);
+        put(card);
+        if (perk.gear) skills.push(() => {
+          if (card.dataset.equipped === String(perk.gear.includes(c.gear)) && card.dataset.combo === teamCombo(perk,c)?.title) return;
+          const next = perkCard(perk,rank,c);
+          card.replaceWith(next);
+          card = next;
+        });
       }
     }
     return () => skills.forEach(refresh => refresh());
@@ -4371,10 +4958,13 @@
     } else if (panel === 'factions') {
       title('Поселения и пленники');
       const groups = C.knownFactions(state);
+      const oreOffers = group => group.human || !C.researchStatus(state,'stonecraft').completed ? [] :
+        Object.keys(C.oreTrades).map(key => C.factionTrade(state,group,key));
       const diplomacyState = () => [
         ...C.knownFactions(state).map(group => [group.id, group.reputation, group.stance, group.members.length, group.lastNews,
           group.plan?.goal, group.mission?.envoy, state.mission?.envoy, state.tick >= (state.raidReadyAt ?? 0), group.food, group.wood, group.meds, group.visit?.delivered, group.visit?.blocked,
-          !!group.visit && C.exploredCell(state, C.factionTrade(state, group).envoy?.pos), state.tick >= (group.nextContact ?? 0)].join(',')),
+          !!group.visit && C.exploredCell(state, C.factionTrade(state, group).envoy?.pos), state.tick >= (group.nextContact ?? 0),
+          ...oreOffers(group).map(item=>item.reason)].join(',')),
         ...state.valley.prisoners.map(p => [p.person.id,p.status,p.bed,p.policy,p.treated,p.exchange,Math.floor(p.person.hp),
           p.person.sick,p.person.hunger,p.pos,state.tick-p.since>=C.DAY].join(',')),
         state.valley.wanderers.map(w => w.person.id + '-' + w.feral), state.stock.food, state.stock.wood
@@ -4418,6 +5008,8 @@
           ['gift', 'Отправить припасы', '−5 пищи', state.stock.food < 5],
           ['trade', 'Заказать обмен', '−' + offer.cost + ' ' + paid + ' · ' + T.supplies({ [offer.cargo]: offer.amount }) +
             (reason ? ' · ' + reason : ' после доставки'), !!reason],
+          ...oreOffers(group).map(({offer,reason}) => [offer.cargo,'Заказать ' + T.supplies({[offer.cargo]:offer.amount}),
+            '−' + offer.cost + ' древесины · ' + (reason || 'посланник привезёт руду в лагерь'),!!reason]),
           ['ally', 'Заключить союз', 'Отношения от 45', group.stance !== 'neutral' || group.reputation < 45],
           ['recruit', 'Пригласить поселенца', 'Отношения от 64 · −6 пищи', group.stance !== 'allied' || group.reputation < 64 || (group.population ?? C.living(group).length) < 2],
           ['unite', 'Объединить поселения', 'Отношения от 80 · 5 пищи на жителя', group.stance !== 'allied' || group.reputation < 80],
@@ -4518,6 +5110,29 @@
       }, motion ? 'chosen' : '');
       wind.setAttribute('aria-pressed', String(motion));
       put(wind);
+      const sample = timing?.report();
+      const number = value => value == null ? '—' : value.toLocaleString('ru',{maximumFractionDigits:1});
+      if (sample) {
+        description((sample.done ? 'Замер завершён' : 'Идёт замер') + ' · ' + sample.seconds + ' с · ' +
+          sample.frames + ' кадр. · ' + number(sample.fps) + ' кадр/с');
+        if (sample.frameP95 != null) {
+          description('95% интервалов между кадрами не превышают ' + number(sample.frameP95) + ' мс. ' +
+            'Отрисовка (p95) · ' + number(sample.drawP95) + ' мс' +
+            (sample.ticks ? ', такт симуляции (p95) · ' + number(sample.tickP95) + ' мс.' : '.'));
+        }
+      }
+      if (sample && !sample.done) {
+        description('Запустите время и закройте меню. Паузы и сворачивание игры в замер не входят.');
+        put(action('Отменить замер', 'Удалить текущие измерения', () => { timing = null; paintSheet(); }));
+      } else if (!state.result) {
+        put(action(sample ? 'Повторить замер' : 'Измерить плавность',
+          '30 с игры без паузы. Вернитесь сюда за результатом.', () => {
+            timing = ColonyTiming.start();
+            close();
+          }));
+      }
+    } else if (panel === 'family') {
+      paintFamily();
     } else if (panel === 'arrival') {
       paintArrival();
     } else if (panel === 'mission') {
@@ -4550,7 +5165,7 @@
       if (roomBeds) description('Кровати в закрытых комнатах · ' + roomBeds);
       const sanitation=C.sanitationReport(state);
       description('Уборные · '+sanitation.busy+' из '+sanitation.total+' занято · с уединением '+sanitation.private+
-        ' · нуждаются '+sanitation.waiting+' · низкая гигиена '+sanitation.dirty);
+        ' · с умыванием '+sanitation.washed+' · нуждаются '+sanitation.waiting+' · низкая гигиена '+sanitation.dirty);
       if (!state.result) {
         const defense = action('План обороны', 'Позиции на случай налёта', openDefense);
         defense.setAttribute('aria-keyshortcuts', 'F6');
@@ -4625,7 +5240,9 @@
     else if (panel === 'materials') {
       title('Запасы материалов');
       const foodSummary = el('p');
-      put(foodSummary);
+      const meals = action('Питание на сутки', ' ', () => open('foodPlan'));
+      meals.hidden = !!state.result;
+      put(foodSummary,meals);
       const supplyRow = (label, getQuantity, hideEmpty = false) => {
         const row = el('div', undefined, 'supply-row');
         const value = el('b');
@@ -4655,6 +5272,9 @@
         const summary = 'Запас еды · ' + reserveLabel(foodDays) + (foodLoose ? ' · ждёт переноски ' + foodLoose : '') +
           (roofed ? ' · под крышей ' + roofed : '');
         if (foodSummary.textContent !== summary) foodSummary.textContent = summary;
+        const forecast = C.rationForecast(state), warning = foodWarning(forecast);
+        if (meals.lastElementChild.textContent !== warning) meals.lastElementChild.textContent = warning;
+        meals.dataset.risk = String(!!forecast.firstGap);
         const meat = C.meatStock(state);
         const berries = C.berryStock(state);
         const crops = C.cropStock(state);
@@ -5299,6 +5919,7 @@
       });
       put(stop, move);
       description(C.traits[c.trait].join(' · '));
+      if (c.childhood?.preference) description(childhoodInterest(c.childhood.preference));
       const weaponSummary = el('p');
       const command = action('', '', () => startTacticalOrder(c), 'tactic');
       const badge = el('span', undefined, 'tactic-badge');
@@ -5341,17 +5962,19 @@
       const bonds = [];
       const illness = el('p',undefined,'shelter-status');
       const treat = action('Позвать медика',' ',()=>callMedic(c.id));
-      put(activity, choice, risks, illness, treat, cargo, cover, daily, pastime.box);
-      const urgent = action('Спасти в первую очередь', 'Когда рядом безопасно, медики возьмутся за него первым', () => {
+      const injury = injuryCard(c);
+      put(activity, choice, risks, illness, treat, injury.box);
+      const picker = rescuePicker(c);
+      const urgent = action('Спасти в первую очередь', 'Медик раньше выйдет к безопасной точке ожидания', () => {
         if (C.prioritizeRescue(state, c.id)) { save(); updatePanel(); }
       });
-      put(urgent);
+      put(urgent, picker.box);
       const care = action('Отправить на восстановление', 'Займёт безопасное место и отдохнёт до улучшения', () => {
         if (C.setRecovery(state, c.id, !C.isRecovering(c))) {
           save(); hud(); updatePanel();
         }
       });
-      put(care);
+      put(care, cargo, cover, daily, pastime.box);
       const work = action('Назначить работы', '', () => openWork(c.id));
       const gear = action('Снаряжение', 'Нет надетого снаряжения', () => openGear(c.id));
       const routeEnd = () => c.task?.path.at(-1);
@@ -5386,7 +6009,8 @@
           const value = C.bond(state, c, other);
           const effect = other.dead ? 'Погиб в долине' : value >= 3 ? 'Рядом работают на 10% быстрее' :
             value <= -3 ? 'Рядом падает настроение' : '';
-          const label = C.bondLabel(value) + (effect ? ' · ' + effect : '') + ' · ' + signedValue(value);
+          const label = (c.spouse === other.id ? 'В паре' : c.court?.id === other.id ? 'Симпатия' : C.bondLabel(value)) +
+            (effect ? ' · ' + effect : '') + ' · ' + signedValue(value);
           if (row.lastElementChild.textContent !== label) row.lastElementChild.textContent = label;
           row.classList.toggle('friend',value >= 3);
           row.classList.toggle('tension',value <= -3);
@@ -5394,6 +6018,8 @@
         refreshTactic();
         const trip = C.journeyOf(state, c);
         const casualty = C.casualtyStatus(state, c);
+        injury.refresh();
+        picker.refresh(casualty);
         illness.hidden = treat.hidden = !!(state.result || c.dead || !c.sick || casualty || trip || C.away(state,c));
         if (!illness.hidden) {
           illness.textContent = illnessText(c);
@@ -6358,6 +6984,7 @@
     try { if (localStorage.getItem(key) !== browserSave) showSaveConflict(); } catch (_) { /* The save path handles unavailable storage. */ }
   });
   document.addEventListener('visibilitychange', () => {
+    timing?.interrupt();
     if (document.hidden) {
       heldCameraKeys.clear(); audio?.suspend();
       if (!net?.playing && !net?.visible) { state.pause = true; hud(); save(); }
@@ -6438,10 +7065,13 @@
   function frame(now) {
     // The modal covers the map. Only the server clock needs to keep running.
     if (net?.visible) {
+      timing?.interrupt();
       last = null;
       requestAnimationFrame(frame);
       return;
     }
+    const measure = timing && !timing.done && !document.hidden && !sheet.open && !state.pause && !state.result;
+    if (timing && !measure) timing.interrupt();
     const tickMs = C.tickDuration(state);
     const animationTime = now * C.gameTimeScale;
     if (last !== null) {
@@ -6472,7 +7102,9 @@
       const research = state.research?.active;
       const rescuePhases = state.colonists.map(rescuePhase);
       showAxeContacts(1, animationTime);
+      const tickStart = measure ? performance.now() : 0;
       if (!C.advance(state, meta)) break;
+      if (measure) timing.tick(performance.now()-tickStart);
       const gainedLevel = !state.autoColony && state.offers.find(offer => !priorOffers.includes(offer));
       if (gainedLevel) pendingLevelUp = gainedLevel;
       elapsed -= tickMs;
@@ -6521,6 +7153,7 @@
       const defense = moveTargeting === 'post' || panel === 'defensePost' ? { selected: defensePerson } :
         panel === 'defense' || moveTargeting === 'inspectPosts' || moveTargeting === 'raidShelter' ? {} : null;
       const ordering = moveTargeting === 'tactic' && state.colonists.find(c => c.id === tactician);
+      const drawStart = measure ? performance.now() : 0;
       A.render(canvas, state, view, animationTime, blend, inspectedId ?? selected, animal === null ? target : null, placing, draft, validDraft, effects, reduceMotion.matches,
         atlas(), { rotation: placementRotation, group: selectedGroup, formation: formationPreview(), objectSelection, showRoofs: showRoofs && !levelUp,
           beauty: beautyOverlay(), temperature: temperatureOverlay(), selectionBox, zoneEdit: draftZone, showStockpiles: showStockpiles && !levelUp, lighting: settings.lighting,
@@ -6529,6 +7162,7 @@
           ambientTime: now, ambientMotion: ambientMotionEnabled(),
           penPreview: sheet.open && panel === 'tile' ? penPreview : null, animal, cargo: selectedCargo?.item, body: selectedBody, defense,
           tactic: ordering ? { role: C.equipment[ordering.gear]?.role, targets: C.tacticalTargets(state, ordering) } : null });
+      if (measure) timing.draw(now,performance.now()-drawStart);
       displayLesson();
       drawnAt = now;
     }
@@ -6553,6 +7187,9 @@
       C = net.engine(base, methods);
       state = { tiles: Array.from({ length: C.W * C.H }, () => ({ type: 'grass', biome: 'meadow', variant: 0 })) };
       saveConflict = false;
+      timing = null;
+      saveRequest++;
+      $('save-error').hidden = true;
     } else {
       for (const [i, values, missing = []] of residents ?? []) {
         const person = state.colonists[i];

@@ -217,7 +217,7 @@
     stroke(pins,'#fff0aa',1.35,0,-.83);
     g.restore();
   }
-  function chimney(g,x,y,snow) {
+  function chimney(g,x,y,cap) {
     g.save();
     g.translate(x,y);
     g.strokeStyle='#352135'; g.lineWidth=1.35; g.lineJoin='round';
@@ -231,12 +231,12 @@
     brick('M2-12H5V0L2 2Z','#7c3d40');
     g.fillStyle='#f8b872';
     g.fillRect(-4.3,-9,5.6,1.15); g.fillRect(-4.3,-5,3.8,1);
-    brick('M-6-10V-14L-3-16H6V-12L3-10Z',snow?'#e4f6fd':'#e9ad74');
+    brick('M-6-10V-14L-3-16H6V-12L3-10Z',cap);
     g.fillStyle='#452938'; g.fillRect(-3,-14,7,1.9);
     g.restore();
   }
 
-  function porch(g,x,y,snow,night) {
+  function porch(g,x,y,cap,ridge,night) {
     g.save();
     g.translate(x,y);
     g.lineJoin=g.lineCap='round';
@@ -246,10 +246,10 @@
       g.strokeStyle='#342133'; g.lineWidth=1.1; g.stroke(p);
     };
     fill('M-10 2L-.5-9 10 2 7 3H-7Z',night?'#8f5043':'#d48a4a');
-    fill('M-12 .6L-.6-11 5.2-10 12 1 9 2-.4-7.5-9 2Z',snow?'#dceffc':night?'#8c4544':'#ae422f');
+    fill('M-12 .6L-.6-11 5.2-10 12 1 9 2-.4-7.5-9 2Z',cap);
     g.beginPath();
     g.moveTo(-10,.2); g.lineTo(-.5,-9.6); g.lineTo(9,.2);
-    g.strokeStyle=snow?'#ffffff':night?'#dda774':'#ffce78'; g.lineWidth=1.55; g.stroke();
+    g.strokeStyle=ridge; g.lineWidth=1.55; g.stroke();
     fill('M-3.5 1L-3.4-1.6Q0-6 3.4-1.6V1Z','#25404b');
     g.fillStyle=night?'#ffd577':'#74b9aa';
     g.fillRect(-2.2,-1.7,1.35,2.1); g.fillRect(.75,-1.7,1.35,2.1);
@@ -278,16 +278,16 @@
     return cache;
   }
 
-  function sheet(data,bounds,weather,scale,art,dark) {
-    const last=data.sheet;
-    if (last && last.weather===weather && last.scale===scale && last.dark===dark &&
+  function sheet(data,bounds,weather,scale,art,dark,slot='sheet',aligned=null) {
+    const last=data[slot];
+    if (last && (!aligned || last.area===aligned) && last.weather===weather && last.scale===scale && last.dark===dark &&
         bounds.left>=last.area.left && bounds.right<=last.area.right &&
         bounds.top>=last.area.top && bounds.bottom<=last.area.bottom) return last;
-    const area={left:Math.max(0,bounds.left-3),right:Math.min(data.W,bounds.right+3),
+    const area=aligned ?? {left:Math.max(0,bounds.left-3),right:Math.min(data.W,bounds.right+3),
       top:Math.max(0,bounds.top-3),bottom:Math.min(data.H,bounds.bottom+3)};
     const extra=Math.ceil((data.field.maxDepth*pitch*unit+9)/tile);
     const shape=paths(data.field,{...area,bottom:Math.min(data.H,area.bottom+extra)});
-    const result=data.sheet={area,scale,weather,dark};
+    const result=data[slot]={area,scale,weather,dark};
     if (!shape.count) return result;
     const w=(area.right-area.left)*tile, h=(area.bottom-area.top)*tile;
     const resolution=Math.min(scale,Math.sqrt(3000000/(w*h)),4096/Math.max(w,h));
@@ -306,16 +306,23 @@
     return Object.assign(result,{canvas,x,y,w,h});
   }
 
-  let cutaway, cutLayer, cutKey;
+  let cutaway, cutLayer, cutKey, cutCoat;
+  const roofWeather=sky=>sky==='cold'?'cold':['rain','storm'].includes(sky)?'rain':'dry';
   function draw(g,s,engine,art,covered,bounds,view,revision,actors,options) {
     const {W,H}=engine;
     const data=geometry(covered,s,engine,revision);
-    const weather=s.weather==='cold'?'cold':['rain','storm'].includes(s.weather)?'rain':'dry';
+    const {season}=options;
+    const target=roofWeather(s.weather), previous=roofWeather(season?.from ?? s.weather);
+    const amount=target===previous ? 1 : target==='cold' ? season.snow : previous==='cold' ? 1-season.snow : season.sky;
+    const weather=amount===1 ? target : previous;
     const scale=Math.min(3,Math.max(1,Math.ceil(view.scale*(view.ratio || 1))));
     const dark=Math.round((1-options.daylight)*5);
     const layer=sheet(data,bounds,weather,scale,art,dark);
+    if (amount===1) delete data.coat;
     if (!layer.canvas) return;
     const {canvas,x,y,w,h}=layer;
+    // Both sheets must share the same bounds even after panning.
+    const coat=amount>0 && amount<1 ? sheet(data,bounds,target,scale,art,dark,'coat',layer.area) : null;
     const holes=[];
     const expose=(px,py,radius)=>{
       const col=Math.floor(px/tile), row=Math.floor(py/tile);
@@ -327,18 +334,37 @@
     }
     g.save();
     if(options.edit) g.globalAlpha*=.28;
-    if(holes.length) {
+    if(holes.length || coat) {
       cutaway ??= document.createElement('canvas');
-      const key=holes.join('|');
-      if (layer!==cutLayer || key!==cutKey) {
-        cutLayer=layer; cutKey=key;
+      const key=amount+'|'+holes.join('|');
+      if (layer!==cutLayer || coat!==cutCoat || key!==cutKey) {
+        cutLayer=layer; cutCoat=coat; cutKey=key;
         if(cutaway.width!==canvas.width || cutaway.height!==canvas.height) {
           cutaway.width=canvas.width; cutaway.height=canvas.height;
         }
         const brush=cutaway.getContext('2d');
         brush.save();
         brush.globalCompositeOperation='copy';
-        brush.drawImage(canvas,0,0);
+        if (coat?.canvas && (target==='cold' || previous==='cold')) {
+          brush.drawImage(target==='cold' ? coat.canvas : canvas,0,0);
+          brush.save();
+          brush.globalCompositeOperation='destination-in';
+          brush.scale(canvas.width/w,canvas.height/h);
+          brush.translate(-x,-y);
+          brush.fillStyle=art.snowPattern(season.snow);
+          brush.fillRect(x,y,w,h);
+          brush.restore();
+          brush.globalCompositeOperation='destination-over';
+          brush.drawImage(target==='cold' ? canvas : coat.canvas,0,0);
+        } else {
+          brush.drawImage(canvas,0,0);
+        }
+        if (coat?.canvas && target!=='cold' && previous!=='cold') {
+          brush.globalCompositeOperation='source-atop';
+          brush.globalAlpha=amount;
+          brush.drawImage(coat.canvas,0,0);
+          brush.globalAlpha=1;
+        }
         brush.globalCompositeOperation='destination-out';
         brush.scale(canvas.width/w,canvas.height/h);
         brush.translate(-x,-y);
@@ -354,21 +380,26 @@
     } else g.drawImage(canvas,x,y,w,h);
     g.restore();
     if (options.edit) return;
+    const snow=season?.snow ?? Number(weather==='cold'), night=dark>2;
+    const porchCap=art.snowColor(night?'#8c4544':'#ae422f','#dceffc',snow);
+    const ridge=art.snowColor(night?'#dda774':'#ffce78','#ffffff',snow);
+    const chimneyCap=art.snowColor('#e9ad74','#e4f6fd',snow);
+    const wet=Number(previous==='rain')*(1-amount)+Number(target==='rain')*amount;
     const {corner,stride}=data.field;
     for(let row=bounds.top;row<bounds.bottom;row++) for(let col=bounds.left;col<bounds.right;col++) {
       const pos=row*W+col, t=s.tiles[pos];
       if (t.type==='door' && covered[pos-W] && !covered[pos+W] && s.roofs?.[pos]!==false && options.canSee(pos)) {
         const x=col*tile+12, y=row*tile+3;
-        if (!holes.some(([u,v,r])=>Math.hypot(u-x,v-y)<r*.82)) porch(g,x,y,weather==='cold',dark>2);
+        if (!holes.some(([u,v,r])=>Math.hypot(u-x,v-y)<r*.82)) porch(g,x,y,porchCap,ridge,night);
       }
       if(!covered[pos] || (t.type!=='hearth' && t.type!=='stove') || !options.canSee(pos)) continue;
       const cx=col*tile+12, cy=row*tile+3-pitch*unit*corner((2*row+2)*stride+2*col+2);
       if (holes.some(([u,v,r])=>Math.hypot(u-cx,v-cy)<r*.82)) continue;
-      chimney(g,cx,cy,weather==='cold');
+      chimney(g,cx,cy,chimneyCap);
       if (!engine.isLit(t)) continue;
       for(let i=0;i<3;i++) {
         const age=((options.time/2250+i/3+art.sample(pos))%1);
-        const drift=age*(weather==='rain'?17:7)+Math.sin(age*7)*1.6;
+        const drift=age*(7+10*wet)+Math.sin(age*7)*1.6;
         g.fillStyle='rgba(227,221,214,'+(.66*(1-age))+')';
         g.beginPath(); g.ellipse(cx+drift,cy-16-19*age,1.5+age*4,2+age*3,-.4,0,Math.PI*2); g.fill();
       }

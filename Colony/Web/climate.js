@@ -32,6 +32,26 @@
     return round(low + (high - low) * (.5 + .5 * Math.cos((fraction - .375) * Math.PI * 2)));
   }
 
+  // The sky changes before the ground. All three clocks use half-hour ticks,
+  // including when the renderer is paused, reloaded or following a server.
+  function ease(ticks, duration) {
+    const t = Math.max(0, Math.min(1, ticks / duration));
+    return t * t * (3 - 2 * t);
+  }
+  function transition(s, blend = 1) {
+    const front = s.weatherShift, to = s.weather;
+    const elapsed = front && s.tick - front.tick;
+    if (!front || front.to !== to || typeof front.from !== 'string' ||
+        !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 36) {
+      return { from:to, to, sky:1, air:1, snow:Number(to === 'cold') };
+    }
+    const time = Math.max(0, elapsed - 1 + blend);
+    const from = front.from;
+    const snow = from === to ? Number(to === 'cold') :
+      to === 'cold' ? ease(time,20) : from === 'cold' ? 1 - ease(time,36) : 0;
+    return { from, to, sky:from === to ? 1 : ease(time,8), air:ease(time,16), snow };
+  }
+
   // Discover rooms on demand. One flood per visited room, shared by all its occupants and appliances.
   function survey(s, outdoor, enclosed, covered, neighbors, sealsRoom, dailyLow) {
     const rooms = new Map();
@@ -187,5 +207,5 @@
     }
   }
   return { isDevice, devices, settings, isFireplace, isLit, fireMode, burnRate, burnTime, fireTarget,
-    ventOpen, range, outside, survey, regulate };
+    ventOpen, range, outside, transition, survey, regulate };
 });

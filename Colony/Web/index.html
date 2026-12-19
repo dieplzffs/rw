@@ -15,6 +15,9 @@
   <script defer src="civilization.js"></script>
   <script defer src="climate.js"></script>
   <script defer src="life.js"></script>
+  <script defer src="generations.js"></script>
+  <script defer src="health.js"></script>
+  <script defer src="frame-timing.js"></script>
   <script defer src="tutorial.js"></script>
   <script defer src="sim.js"></script>
   <script defer src="lighting.js"></script>
@@ -230,5 +233,10 @@
       <button id="net-ready" class="net-main">Готов</button>
     </div>
   </dialog>
+  <div id="save-error" role="alert" hidden>
+    <span>Игра не сохранена. Проверьте свободное место перед выходом.</span>
+    <button id="save-retry" type="button">Повторить сохранение</button>
+    <button id="save-dismiss" type="button" aria-label="Скрыть ошибку до следующего сохранения">×</button>
+  </div>
 </body>
 </html>

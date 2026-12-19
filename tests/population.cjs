@@ -3,7 +3,7 @@ const Sim = require('../Colony/Web/sim.js');
 
 // Make a settled frontier with housing, a food reserve and a new district to
 // build. Use normal admissions so residents have independent skills and IDs.
-function district(neighbour = false) {
+function district(neighbour = false, wards = 0) {
   const world = Sim.create(711, undefined, { colonyCount: neighbour ? 2 : 1 });
   const C = Sim.forMap(world.mapVersion), camp = C.campPosition(world);
   const at = (x, y) => camp + C.W * y + x;
@@ -25,13 +25,20 @@ function district(neighbour = false) {
     guest.stock.food = 2400;
     guest.incidents.next = guest.threats.next = 100000;
   }
-  while (s.colonists.length < 100 - (guest?.members.length ?? 0)) {
+  while (s.colonists.length < 100 - wards - (guest?.members.length ?? 0)) {
     delete teacher.nextWelcome;
     assert.ok(C.colonyCommand(s, -1, { kind:'apprentice', person:teacher.id }));
   }
   for (const [i, person] of s.colonists.entries()) {
     person.pos = person.from = at(i % 20 - 10, Math.floor(i / 20) - 2);
     if (i % 3 === 0) C.setWorkPriority(s, person.id, 'farm', 1);
+  }
+  for (let i=0;i<wards;i++) {
+    const mentor=s.colonists[i];
+    mentor.skills.build.level=3;
+    delete mentor.nextWelcome;
+    assert.ok(C.colonyCommand(s,-1,{kind:'foster',person:mentor.id}));
+    s.children.at(-1).raised=C.childhoodDays-1-i%6;
   }
   const sites = [];
   for (let y = -11; y <= 7; y++) for (let x = -12; x < 12; x++) {

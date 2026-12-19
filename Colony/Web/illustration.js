@@ -820,9 +820,53 @@ window.ColonyIllustration = (() => {
     g.fillText(label,0,10.27);
   }
 
+  function snowColor(dry,winter,cover) {
+    if (!cover) return dry;
+    if (cover===1 || cover===true) return winter;
+    const a=parseInt(dry.slice(1),16), b=parseInt(winter.slice(1),16);
+    const channel=shift=>Math.round((a>>shift & 255)*(1-cover)+(b>>shift & 255)*cover);
+    return 'rgb('+channel(16)+','+channel(8)+','+channel(0)+')';
+  }
+
+  // A seamless field in map coordinates keeps the same drifts through pans,
+  // zoom changes, chunk boundaries and loading a save halfway through a thaw.
+  let drifts;
+  function snowPattern(cover) {
+    const side=192, step=Math.round(cover*256);
+    if (!drifts) {
+      const sheet=document.createElement('canvas');
+      sheet.width=sheet.height=side;
+      const ctx=sheet.getContext('2d'), pixels=ctx.createImageData(side,side);
+      const thresholds=new Float32Array(side*side);
+      const mix=(a,b,t)=>a+(b-a)*t*t*(3-2*t);
+      function noise(x,y,n) {
+        const u=x*n/side, v=y*n/side, i=Math.floor(u), j=Math.floor(v);
+        const row=b=>mix(sample(n*n+(b%n)*n+i),sample(n*n+(b%n)*n+(i+1)%n),u-i);
+        return mix(row(j),row(j+1),v-j);
+      }
+      for (let y=0;y<side;y++) for (let x=0;x<side;x++) {
+        const height=.6*noise(x,y,16)+.28*noise(x,y,48)+.12*noise(x,y,96);
+        thresholds[y*side+x]=Math.min(.84,Math.max(.16,.5+(height-.5)*1.6));
+      }
+      drifts={sheet,ctx,pixels,thresholds};
+    }
+    if (drifts.step!==step) {
+      const {sheet,ctx,pixels,thresholds}=drifts;
+      const fraction=step/256;
+      for (let i=0;i<thresholds.length;i++) {
+        const t=Math.max(0,Math.min(1,.5+(fraction-thresholds[i])*3));
+        pixels.data[4*i+3]=255*(.24*fraction+.76*t*t*(3-2*t));
+      }
+      ctx.putImageData(pixels,0,0);
+      drifts.pattern=ctx.createPattern(sheet,'repeat');
+      drifts.pattern.setTransform({a:3,d:3});
+      drifts.step=step;
+    }
+    return drifts.pattern;
+  }
+
   function weatherLight(g, weather, daylight, time, x, y, w, h) {
     g.save();
-    g.globalAlpha = 1;
     if (weather === 'storm' || weather === 'rain') {
       g.fillStyle = weather === 'storm' ? '#213d6028' : '#29516b1b';
       g.fillRect(x,y,w,h);
@@ -832,7 +876,7 @@ window.ColonyIllustration = (() => {
     } else if (weather === 'clear' && daylight > 0) {
       // Soft shafts of sunlight stay in world space while the camera pans.
       const offset = Math.sin(time/13000) * 13;
-      g.globalAlpha = daylight;
+      g.globalAlpha *= daylight;
       for (let i=Math.floor((x-y*.46)/270)-2; i<=(x+w-y*.46)/270+1; i++) {
         const start = i*270+y*.46+offset;
         const sun = g.createLinearGradient(start,y,start+124,y-57);
@@ -934,7 +978,7 @@ window.ColonyIllustration = (() => {
     const px = x + 12 + Math.cos(clock * .71) * 11;
     const py = y + 6 + Math.sin(clock * .87) * 9;
     g.save();
-    g.globalAlpha = .17 + .78 * pulse;
+    g.globalAlpha *= .17 + .78 * pulse;
     if (daylight < .64) {
       oval(g,px,py,4.2,4.2,'#eeff601b');
       oval(g,px,py,2.3,2.3,'#e5ff6b54');
@@ -1602,7 +1646,7 @@ window.ColonyIllustration = (() => {
       g.fillStyle = '#98714f'; g.fillRect(10,-5.6,end-10,11.2);
       g.fillStyle = ink; g.fillRect(7.85,-depth-1,3.56,2*depth+2);
       g.fillStyle = sideways && sign > 0 ? '#e39348' : '#94512e'; g.fillRect(8.52,-depth,2.24,2*depth);
-      g.fillStyle = snow ? '#ebf6f7' : '#ffcc75';
+      g.fillStyle = snowColor('#ffcc75','#ebf6f7',snow);
       g.fillRect(8.52,-depth,2.24,sideways ? 1.24 : 2);
       g.fillStyle = '#613432'; g.fillRect(8.52,depth-2,2.24,2);
       g.restore();
@@ -1782,5 +1826,5 @@ window.ColonyIllustration = (() => {
     }
   }
 
-  return { station, landmarks, miniature, pasture, apparel, mantle, finery, portal, cornice, footbridge, road, furrows, plants, sample, rack, placeSetting, herbs, pollen, pin, atlasEdge, lantern, bench, emblem, ramp, visage, cameo, fur, pack, weatherLight, timber, sill, boards, bed, table, river, canopy, treeShadow, bush, strata };
+  return { station, landmarks, miniature, pasture, apparel, mantle, finery, portal, cornice, footbridge, road, furrows, plants, sample, rack, placeSetting, herbs, pollen, pin, atlasEdge, lantern, bench, emblem, ramp, visage, cameo, fur, pack, weatherLight, snowPattern, snowColor, timber, sill, boards, bed, table, river, canopy, treeShadow, bush, strata };
 })();

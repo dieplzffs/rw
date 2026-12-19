@@ -22,6 +22,12 @@ i[data-icon]{width:20px;height:20px;display:inline-block;flex:none;background:cu
 h2,p{margin:0}
 h2{font-family:Georgia,serif;font-weight:normal}
 .game{position:fixed;inset:0;isolation:isolate;overflow:hidden;user-select:none;-webkit-user-select:none}
+#save-error{position:fixed;z-index:1000;left:var(--left);right:var(--right);top:var(--top);
+  max-width:380px;margin:auto;padding:10px 12px;border:1px solid #e48a6b;border-radius:12px;
+  background:#452a2a;color:#fff4dc;box-shadow:0 4px 14px #15131770;line-height:1.35}
+#save-error span{display:block;padding-right:40px}
+#save-retry{width:100%;margin-top:7px;min-height:44px;background:#ffca88;color:#321b16;border-radius:7px;font-weight:600}
+#save-dismiss{position:absolute;top:3px;right:3px;width:44px;height:44px;font-size:24px}
 .map{position:absolute;inset:0;background:#26392e}
 #world{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 #world-lighting{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;mix-blend-mode:multiply}
@@ -211,6 +217,22 @@ h2{font-family:Georgia,serif;font-weight:normal}
 }
 .person-heading{display:flex;align-items:center;gap:9px}
 .person-heading .portrait{width:40px;height:43px}
+.family-list,.family-progress {display:grid;gap:8px}
+.family-card p {white-space:pre-line}
+.family-card .portrait {width:52px;height:56px}
+.family-progress {border:1px solid #536e6a;background:#13272d;border-radius:10px;padding:12px}
+.family-progress .meter {height:7px;background:#0b161d}
+.family-progress .meter b {background:linear-gradient(90deg,#63ab99,#e9cf79)}
+.family-progress small {color:#dae5df;line-height:1.4}
+.family-tree {border-left:2px solid #9a8151;padding:0 0 0 10px;margin-bottom:8px}
+.family-tree summary {cursor:pointer;color:#ffdb9e;line-height:24px;padding:10px 0;font-weight:650}
+.family-tree .action.kin {display:grid;grid-template-columns:37px minmax(0,1fr);column-gap:9px;align-items:center;margin-bottom:6px;overflow-wrap:anywhere}
+.family-tree .kin .portrait {grid-row:span 2;width:37px;height:40px}
+.family-tree p {color:#d2ccb9;font-size:14px;line-height:1.4}
+.family-home {display:grid;gap:6px;background:#162a2c;border:1px solid #526c68;border-radius:9px;margin-bottom:8px;padding:10px}
+.family-home>b {color:#ffdc95}
+.family-home small {color:#dae5df;line-height:1.4}
+.family-home .action {margin:3px 0 0}
 .relations{display:grid;gap:5px}
 .construction-entries:not([hidden]){display:grid;gap:8px}
 #sheet .construction-entries .action[data-blocked="true"]{border-color:#b47e57;background:linear-gradient(135deg,#493931,#302b2a)}
@@ -230,12 +252,22 @@ h2{font-family:Georgia,serif;font-weight:normal}
 .expedition-slots{display:grid;gap:4px}
 .expedition-slot{display:grid;grid-template-columns:1fr minmax(0,1.75fr);align-items:center;gap:8px;
   padding:4px 8px;min-height:44px;background:#293127;border:1px solid #474e3e;border-radius:8px}
-.expedition-slot select{width:100%;min-height:44px;border:1px solid #646a51;border-radius:6px;padding:4px 8px;
+.expedition-slot select,.rescue-picker select{width:100%;min-height:44px;border:1px solid #646a51;border-radius:6px;padding:4px 8px;
   background:#171e18;color:var(--cream);font:16px system-ui}
 .seed-error{color:#e6a389}.seed-error:empty{display:none}
 .seed-code{padding:2px 4px;color:#f1c58c;background:#342d20;border-radius:4px;font-weight:700;letter-spacing:.1em}
 .brief-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
 .readiness-cards{display:grid;gap:5px}
+.meal-forecast{display:grid;gap:6px;border:1px solid #536e6a;background:#13272d;border-radius:10px;padding:11px;font-size:13px;font-variant-numeric:tabular-nums}
+.meal-forecast>b{color:#a7e4c4}
+.meal-forecast[data-risk=true]>b,#sheet[data-panel=materials] .action[data-risk=true] small{color:#ffc795}
+.meal-forecast small{display:block;color:#bbcfc9;line-height:1.35;font-size:12px}
+.meal-schedule>div{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 0;border-top:1px solid #344d51}
+.meal-schedule>div>span:last-child{text-align:right}
+.meal-schedule [data-risk=true] span:last-child small{color:#ffc795;font-weight:600}
+.meal-forecast .food-delivery{border-inline-start:3px solid #e8bc78;margin:2px 0}
+.food-delivery:is([data-status=haul],[data-status=deliver]){border-inline-start-color:#81cfb3}
+.food-delivery:is([data-status=danger],[data-status=access],[data-status=storage]) b{color:#ffc795}
 .readiness-cards .action[data-risk="true"]{border-color:#b47e57;background:#47352b}
 .readiness-cards .action[data-risk="true"] small{color:#f3c498}
 .brief-item,.forecast-day{background:#293127;border:1px solid #474e3e;border-radius:8px;padding:6px}
@@ -287,6 +319,13 @@ dialog[data-panel=animal] p[hidden]{display:none}
 .map-actions small{display:block;color:#ffba94;font-size:12px;margin-top:3px}
 .care-queue{display:grid;gap:7px;min-width:0}
 .care-queue .action{margin:0;min-height:48px}
+.rescue-picker{min-width:0;margin:8px 0}
+.rescue-picker select{appearance:none;-webkit-appearance:none;padding-right:32px;
+  background:linear-gradient(45deg,transparent 50%,#ffdd93 51%) right 18px center/6px 6px no-repeat,
+    linear-gradient(-45deg,transparent 50%,#ffdd93 51%) right 12px center/6px 6px no-repeat,#182e35;
+  border-color:#749299;color:#ffe1a2}
+.rescue-picker select:focus-visible{outline:2px solid #ffdd93;outline-offset:2px}
+.rescue-picker .action{margin:6px 0 0}
 .research-project .meter{height:4px;margin-top:7px}
 .life-story{border:1px solid #716042;border-radius:10px;padding:0 10px;background:#1f2925}
 .life-story summary{cursor:pointer;line-height:24px;padding:10px 0;color:#ffdb9e;font-weight:650}
@@ -304,6 +343,8 @@ dialog[data-panel=animal] p[hidden]{display:none}
 .line-options .chosen:disabled{opacity:1;border-color:#deb06d}
 .power-panel .fuelMode{grid-template-columns:repeat(3,minmax(0,1fr))}
 .power-panel .action{min-height:44px}
+.power-panel .line-supply{border-inline-start:3px solid #e8bc78;width:100%;overflow-wrap:anywhere}
+.power-panel .line-supply:is([data-status=haul],[data-status=deliver]){border-inline-start-color:#81cfb3}
 .power-panel :is(.fuelMode,.priority) .action{padding:7px 3px;text-align:center;justify-content:center}
 .power-panel :is(.fuelMode,.priority) .chosen{background:#524327;color:#ffe1a4}
 .stockpile-name{display:grid;gap:7px}
@@ -436,11 +477,17 @@ dialog[data-panel=perk] .sheet-body{display:flex;flex-direction:column;gap:4px;p
   clip-path:polygon(50% 0,61% 38%,100% 50%,61% 61%,50% 100%,37% 61%,0 50%,37% 38%);
   filter:drop-shadow(0 0 5px white);opacity:0}
 .perk-options .perk-card[data-tier=epic] .perk-medallion::after,
-.perk-options .perk-card[data-linked] .perk-medallion::after{animation:perk-glint 2.8s .8s ease-in-out infinite}
+.perk-options .perk-card[data-linked=true] .perk-medallion::after{animation:perk-glint 2.8s .8s ease-in-out infinite}
 .perk-copy{display:grid;gap:4px;min-width:0}
-.perk-tier{display:flex;align-items:center;gap:5px;color:var(--tier);font:700 10px/1.2 system-ui;letter-spacing:.08em;text-transform:uppercase}
+.perk-tier{display:flex;align-items:center;flex-wrap:wrap;gap:5px;color:var(--tier);font:700 10px/1.2 system-ui;letter-spacing:.08em;text-transform:uppercase}
 .perk-diamonds{font-size:9px;letter-spacing:1px}
 .perk-rank{letter-spacing:.025em;margin-left:4px;border-left:1px solid #f3edc160;padding-left:9px}
+.perk-gear{color:#d8fff0;letter-spacing:0;border-left:1px solid #ffffff50;padding-left:7px}
+.perk-card[data-equipped=false] .perk-gear{color:#ffc795}
+.perk-card[data-equipped=false] .perk-medallion{filter:saturate(.4)}
+.perk-card[data-linked=false] .perk-link{color:#c1d5df;font-size:11px}
+.perk-card[data-linked=true] .perk-link{font-weight:600}
+@media(min-width:760px) and (pointer:fine){.perk-options .perk-tier{padding-right:25px}}
 .perk-name{font:700 clamp(17px,4.7vw,21px)/1.12 Georgia,serif;color:#fff4db;overflow-wrap:anywhere;text-shadow:0 2px 1px #141428}
 .perk-description{color:#e6eeed;font:400 13px/1.32 system-ui}
 .perk-description b{color:var(--tier)}
@@ -630,7 +677,7 @@ dialog[data-map-side=top][open]:not(:modal){top:calc(var(--top) + 56px);bottom:a
 .game[data-graphics].atlas-sidebar .dock {grid-template-columns:repeat(2,minmax(0,1fr))}
 .game[data-graphics].atlas-sidebar .notice {max-width:100%}
 
-.settler-need[data-need=stress],.settler-need[data-need=crisis]{background:#722f35;color:#fff4dc;border-color:#ffc999}
+.settler-need[data-need=stress],.settler-need[data-need=crisis],.settler-need[data-need=departure]{background:#722f35;color:#fff4dc;border-color:#ffc999}
 .pastime .action.strained{border-color:#e48a6b}
 .pastime .meter,.object-work .meter{height:6px;margin-top:7px;background:#10202a}
 .pastime .meter:not(.warning) b,.object-work .meter b{background:linear-gradient(90deg,#56b59b,#bfe6aa)}
@@ -802,3 +849,11 @@ dialog[data-map-side=top][open]:not(:modal){top:calc(var(--top) + 56px);bottom:a
 @media(prefers-reduced-motion:no-preference) {
   .lesson-progress i {transition:width .24s ease}
 }
+.injury-card {
+  border: 1px solid #cc9d56;
+  background: #302925;
+  padding: 10px;
+  border-radius: 12px;
+}
+.injury-card p { margin: 0 0 8px; line-height: 1.4; }
+.injury-card .action { width: 100%; }
