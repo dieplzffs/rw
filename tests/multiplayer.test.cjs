@@ -48,8 +48,8 @@ async function serve(t, database = ':memory:') {
 }
 
 test('Railway запускает игру и WebSocket только с диском для партий', { timeout: 20000 }, async t => {
-  const args = [require.resolve('../preview.cjs'), '--cloud'];
-  const env = { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: '' };
+  const args = [require.resolve('../preview.cjs')];
+  const env = { ...process.env, PORT: '0', RAILWAY_SERVICE_ID: 'test', RAILWAY_VOLUME_MOUNT_PATH: '' };
   const missing = spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 5000 });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /RAILWAY_VOLUME_MOUNT_PATH/);
@@ -68,7 +68,7 @@ test('Railway запускает игру и WebSocket только с диск�
   const port = /^http:\/\/0\.0\.0\.0:(\d+)/.exec(String(line))?.[1];
   assert.ok(port, 'server must listen on all interfaces');
   const origin = 'http://127.0.0.1:' + port;
-  assert.equal((await fetch(origin + require('../railway.json').deploy.healthcheckPath)).status, 200);
+  assert.equal((await fetch(origin + '/healthz')).status, 200);
   assert.equal((await fetch(origin + '/multiplayer.js')).status, 200);
   assert.ok(existsSync(join(dir, 'games.sqlite')));
   assert.equal((await fetch(origin + '/games.sqlite')).status, 404);

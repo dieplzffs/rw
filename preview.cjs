@@ -62,7 +62,7 @@ function lanAddress(preferred) {
 if (require.main === module) {
   const port = Number(process.env.PORT || 4173);
   const lan = process.argv[2] === '--lan';
-  const cloud = process.argv[2] === '--cloud';
+  const cloud = process.argv[2] === '--cloud' || (!process.argv[2] && !!process.env.RAILWAY_SERVICE_ID);
   const host = cloud ? '0.0.0.0' : lan ? lanAddress(process.argv[3]) : '127.0.0.1';
   const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
   if (cloud && (!volume || !path.isAbsolute(volume) || !fs.statSync(volume, { throwIfNoEntry: false })?.isDirectory())) {
