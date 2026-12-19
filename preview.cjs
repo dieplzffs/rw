@@ -31,8 +31,15 @@ const webRoot = path.join(__dirname, 'Colony', 'Web');
 const appIcon = path.join(__dirname, 'Colony', 'Assets.xcassets', 'AppIcon.appiconset', 'AppIcon.png');
 function preview() {
   return http.createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://127.0.0.1');
+    let url;
+    try { url = new URL(request.url, 'http://127.0.0.1'); }
+    catch { response.writeHead(400).end(); return; }
     const name = url.pathname === '/' ? '/index.html' : url.pathname;
+    if (name === '/healthz') {
+      const online = request.socket.server.listenerCount('upgrade') > 0;
+      response.writeHead(online ? 200 : 503, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
     if (!Object.hasOwn(types, name)) { response.writeHead(404).end(); return; }
     if (name === '/multiplayer.js' && !request.socket.server.listenerCount('upgrade')) {
       response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
@@ -55,7 +62,12 @@ function lanAddress(preferred) {
 if (require.main === module) {
   const port = Number(process.env.PORT || 4173);
   const lan = process.argv[2] === '--lan';
-  const host = lan ? lanAddress(process.argv[3]) : '127.0.0.1';
+  const cloud = process.argv[2] === '--cloud';
+  const host = cloud ? '0.0.0.0' : lan ? lanAddress(process.argv[3]) : '127.0.0.1';
+  const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  if (cloud && (!volume || !path.isAbsolute(volume) || !fs.statSync(volume, { throwIfNoEntry: false })?.isDirectory())) {
+    throw new Error('Attach a persistent Railway volume for games.sqlite (RAILWAY_VOLUME_MOUNT_PATH).');
+  }
   if (!host) {
     console.error('No matching local IPv4 address. Connect to Wi-Fi and try npm run iphone again.');
     process.exitCode = 1;
@@ -63,8 +75,9 @@ if (require.main === module) {
     const server = preview();
     let hasWs = false;
     try { require.resolve('ws'); hasWs = true; } catch { /* Local preview also runs without dependencies. */ }
-    if (hasWs && process.getBuiltinModule?.('node:sqlite')) {
-      const network = require('./server/rooms.cjs').attach(server);
+    if (cloud || (hasWs && process.getBuiltinModule?.('node:sqlite'))) {
+      const database = cloud ? path.join(volume, 'games.sqlite') : undefined;
+      const network = require('./server/rooms.cjs').attach(server, { database });
       for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
         server.close();
         await network.close();

@@ -2,10 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { spawn, spawnSync } = require('node:child_process');
 const WebSocket = require('ws');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, rmSync } = require('node:fs');
 const { attach } = require('../server/rooms.cjs');
 const preview = require('../preview.cjs');
 
@@ -45,6 +46,38 @@ async function serve(t, database = ':memory:') {
   };
   return { connect, stop };
 }
+
+test('Railway запускает игру и WebSocket только с диском для партий', { timeout: 20000 }, async t => {
+  const args = [require.resolve('../preview.cjs'), '--cloud'];
+  const env = { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: '' };
+  const missing = spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 5000 });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /RAILWAY_VOLUME_MOUNT_PATH/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'amber-volume-'));
+  const child = spawn(process.execPath, args, {
+    env: { ...env, RAILWAY_VOLUME_MOUNT_PATH: dir }, stdio: ['ignore', 'pipe', 'inherit']
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill();
+    await exit;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const [line] = await Promise.race([once(child.stdout, 'data'), exit]);
+  const port = /^http:\/\/0\.0\.0\.0:(\d+)/.exec(String(line))?.[1];
+  assert.ok(port, 'server must listen on all interfaces');
+  const origin = 'http://127.0.0.1:' + port;
+  assert.equal((await fetch(origin + require('../railway.json').deploy.healthcheckPath)).status, 200);
+  assert.equal((await fetch(origin + '/multiplayer.js')).status, 200);
+  assert.ok(existsSync(join(dir, 'games.sqlite')));
+  assert.equal((await fetch(origin + '/games.sqlite')).status, 404);
+  const socket = new WebSocket('ws://127.0.0.1:' + port + '/ws', { origin });
+  try {
+    const [message] = await once(socket, 'message');
+    assert.equal(JSON.parse(message).type, 'list');
+  } finally { socket.terminate(); }
+});
 
 test('лобби изолированы, только хозяин меняет состав и запускает готовую комнату', async t => {
   const { connect } = await serve(t);
